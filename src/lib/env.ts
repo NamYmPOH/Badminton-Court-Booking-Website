@@ -15,6 +15,7 @@ const serverSchema = z.object({
   PUBLIC_CACHE_ENABLED: z.enum(["true", "false"]).optional(),
   PUBLIC_CACHE_TTL_SECONDS: z.coerce.number().int().min(5).max(300).optional(),
   REDIS_CACHE_PREFIX: z.string().min(1).optional(),
+  REQUIRE_VERIFIED_EMAIL_FOR_HOLD: z.enum(["true", "false"]).default("false"),
   RATE_LIMIT_PREFIX: z.string().min(1).optional(),
   RATE_LIMIT_LOGIN_IP_MAX: rateLimitCount,
   RATE_LIMIT_LOGIN_IP_WINDOW_SECONDS: rateLimitWindow,

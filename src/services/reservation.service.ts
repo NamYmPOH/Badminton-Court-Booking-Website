@@ -172,6 +172,17 @@ export async function createReservation(db: PrismaClient, userId: string, input:
       return previous;
     }
 
+    // Retry đơn cũ không tạo giữ chỗ mới; chỉ áp dụng cờ cho lần tạo mới.
+    // Kiểm tra trong transaction để dùng cùng snapshot với việc giữ sân.
+    if (process.env.REQUIRE_VERIFIED_EMAIL_FOR_HOLD === "true") {
+      const user = await tx.user.findUnique({
+        where: { id: userId }, select: { emailVerified: true, status: true },
+      });
+      if (!user || user.status !== "ACTIVE" || !user.emailVerified) {
+        throw new PaymentError(403, "Vui lòng xác thực email trong tài khoản trước khi giữ chỗ đặt sân.");
+      }
+    }
+
     const venue = await tx.venue.findUnique({ where: { id: input.venueId }, include: { courts: true, pricing: true } });
     if (!venue || venue.status !== "ACTIVE") throw new PaymentError(409, "Cơ sở này chưa mở đặt sân trực tuyến.");
 
