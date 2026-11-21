@@ -1,12 +1,21 @@
 const fs = require('node:fs');
 const ts = require('typescript');
 const assert = require('node:assert/strict');
-const { test } = require('node:test');
+const { createHash } = require('node:crypto');
+const sharp = require('sharp');
+const { test, before } = require('node:test');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText, filename);
 const { submitBookingReview } = require('../src/services/review.service.ts');
 const { hasFinishedPlaying } = require('../src/lib/review-policy.ts');
 const { starFillPercent } = require('../src/lib/rating.ts');
+const { validateReviewPhotos } = require('../src/lib/review-images.ts');
 const now = new Date('2026-11-05T06:00:00Z');
+const photoFixtures = [];
+before(async () => {
+  for (const color of ['#cc2222', '#22cc22', '#2222cc', '#eebbaa']) {
+    photoFixtures.push(await sharp({ create: { width: 40, height: 20, channels: 3, background: color } }).jpeg().toBuffer());
+  }
+});
 function fixture(options = {}) {
   let state = {
     reviews: [{ id: 'r1', bookingId: 'old1', venueId: 'v', rating: 5 }, { id: 'r2', bookingId: 'old2', venueId: 'v', rating: 4 }, { id: 'other', bookingId: 'other', venueId: 'elsewhere', rating: 1 }],
@@ -105,13 +114,14 @@ test('five star display supports fractional averages, zero and full rating', () 
 });
 
 function reviewPhoto(value = 0) {
-  const data = Buffer.from([0xff, 0xd8, 0xff, 0xe0, value, 0, 0xff, 0xd9]);
+  const data = Buffer.from(photoFixtures[value]);
   return { data, mimeType: 'image/jpeg' };
 }
 
-test('review images persist as related rows in original order with the completed booking review', async () => {
+test('review images persist as normalized WebP rows in input order with the completed booking review', async () => {
   const db = fixture();
   const photos = [reviewPhoto(1), reviewPhoto(2)];
+  const normalized = await validateReviewPhotos(photos);
   const review = await submitBookingReview(db, 'owner', 'BOOK', { rating: 4, comment: 'Buổi chơi có ảnh kèm theo' }, now, photos);
   assert.equal(db.state.reviews.length, 4);
   assert.equal(db.state.images.length, 2);
@@ -122,10 +132,13 @@ test('review images persist as related rows in original order with the completed
     const image = db.state.images[index];
     assert.equal(image.reviewId, review.id);
     assert.equal(image.position, index);
-    assert.equal(image.mimeType, photos[index].mimeType);
+    assert.equal(image.mimeType, 'image/webp');
     assert.equal(typeof image.sha256, 'string');
     assert.equal(image.sha256.length, 64);
-    assert.deepEqual(Buffer.from(image.data), photos[index].data);
+    assert.deepEqual(Buffer.from(image.data), normalized[index].data);
+    assert.notDeepEqual(Buffer.from(image.data), photos[index].data);
+    assert.equal(image.sha256, createHash('sha256').update(image.data).digest('hex'));
+    assert.equal(Object.hasOwn(image, 'originalSha256'), false);
   }
 });
 
@@ -136,6 +149,22 @@ test('same review and photos retried concurrently create only one review and one
   assert.equal(db.state.reviews.filter(r => r.bookingId === 'BOOK').length, 1);
   assert.equal(db.state.images.length, 2);
   assert.equal(db.state.venue.ratingCount, 3);
+});
+
+test('retry of a legacy review accepts hashes of the original upload without storing raw photos again', async () => {
+  const db = fixture();
+  const photos = [reviewPhoto(1), reviewPhoto(2)];
+  const input = { rating: 4, comment: 'Đánh giá ảnh từ phiên bản cũ' };
+  db.state.reviews.push({ id: 'legacy', bookingId: 'BOOK', venueId: 'v', ...input });
+  const originalHashes = photos.map(photo => createHash('sha256').update(photo.data).digest('hex'));
+  db.state.images.push(...photos.map((photo, position) => ({ id: `legacy-${position}`, reviewId: 'legacy', ...photo, position, sha256: originalHashes[position] })));
+  const review = await submitBookingReview(db, 'owner', 'BOOK', input, now, photos);
+  assert.equal(review.id, 'legacy');
+  assert.equal(db.state.reviews.length, 4);
+  assert.equal(db.state.images.length, 2);
+  assert.deepEqual(db.state.images.map(image => image.sha256), originalHashes);
+  assert.deepEqual(Buffer.from(db.state.images[0].data), photos[0].data);
+  await assert.rejects(submitBookingReview(db, 'owner', 'BOOK', input, now, [reviewPhoto(2), reviewPhoto(1)]), error => error.status === 409);
 });
 
 test('different, removed, added or reordered photos cannot overwrite an existing review', async () => {

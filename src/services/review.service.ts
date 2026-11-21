@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { PrismaClient } from "@prisma/client";
 import { PaymentError } from "../lib/payment-error";
 import { serializable } from "../lib/transaction";
@@ -6,7 +7,10 @@ import { hasFinishedPlaying, reviewInputSchema } from "../lib/review-policy";
 import { invalidatePublicVenueCache } from "../lib/public-cache";
 
 export async function submitBookingReview(db: PrismaClient, userId: string, code: string, raw: unknown, now = new Date(), photos: ReviewPhotoInput[] = []) {
-  const validatedPhotos = validateReviewPhotos(photos);
+  const validatedPhotos = await validateReviewPhotos(photos);
+  // Ảnh trước đợt làm sạch lưu hash bytes gốc; giữ retry cùng upload tương thích.
+  // Hash này chỉ dùng so sánh, không lưu thêm bytes hoặc metadata đầu vào.
+  const originalHashes = photos.map(photo => createHash("sha256").update(photo.data).digest("hex"));
   const parsed = reviewInputSchema.safeParse(raw);
   if (!parsed.success) throw new PaymentError(400, parsed.error.issues[0]?.message || "Đánh giá không hợp lệ.");
   const input = parsed.data;
@@ -19,7 +23,10 @@ export async function submitBookingReview(db: PrismaClient, userId: string, code
     if (!booking) throw new PaymentError(404, "Không tìm thấy đơn đặt sân của bạn.");
     if (!hasFinishedPlaying(booking, now)) throw new PaymentError(409, "Bạn chỉ được đánh giá sau khi đã chơi xong và đơn được hoàn tất.");
     if (booking.review) {
-      if (booking.review.rating === input.rating && (booking.review.comment || "") === input.comment && (booking.review.images || []).length === validatedPhotos.length && validatedPhotos.every((p, i) => booking.review!.images[i].sha256 === p.sha256)) return booking.review;
+      if (booking.review.rating === input.rating && (booking.review.comment || "") === input.comment && (booking.review.images || []).length === validatedPhotos.length && validatedPhotos.every((p, i) => {
+        const storedHash = booking.review!.images[i].sha256;
+        return storedHash === p.sha256 || storedHash === originalHashes[i];
+      })) return booking.review;
       throw new PaymentError(409, "Đơn này đã được đánh giá. Mỗi đơn chỉ được gửi một đánh giá.");
     }
     const review = await tx.review.create({ data: {
