@@ -1,10 +1,9 @@
 import Link from "next/link";
-import { cookies } from "next/headers";
 import { getVenues } from "@/services/venue.service";
 import { VenueCard } from "@/components/features/venues/VenueCard";
 import { VenuesMap } from "@/components/features/venues/VenuesMap";
 import { VenueSearchFilter } from "@/components/features/venues/VenueSearchFilter";
-import { AUTH_COOKIE, verifySessionToken } from "@/lib/auth-token";
+import { getSession } from "@/lib/auth-session";
 
 interface VenuesPageProps {
   searchParams: {
@@ -31,9 +30,8 @@ export default async function VenuesPage({ searchParams }: VenuesPageProps) {
   const maxPrice = searchParams.maxPrice ? parseInt(searchParams.maxPrice, 10) : undefined;
   const amenities = searchParams.amenity ? [searchParams.amenity] : undefined;
 
-  const cookieStore = cookies();
-  const token = cookieStore.get(AUTH_COOKIE.name)?.value;
-  const currentUserId = token ? verifySessionToken(token) : undefined;
+  const session = await getSession();
+  const currentUserId = session?.user.id;
 
   const venues = await getVenues(
     {

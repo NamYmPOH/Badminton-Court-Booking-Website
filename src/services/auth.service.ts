@@ -1,8 +1,9 @@
 import bcrypt from "bcryptjs";
+import type { Prisma } from "@prisma/client";
 import { db } from "../lib/db";
 import type { AuthUser, RegisterInput, LoginInput } from "../types/auth";
 
-const publicUser = {
+const sessionUserSelect = {
   id: true,
   name: true,
   phone: true,
@@ -12,10 +13,28 @@ const publicUser = {
   status: true,
   loyaltyPoints: true,
   image: true,
+  tokenVersion: true,
 } as const;
 export type AuthResult<T> =
-  | { success: true; data: T }
+  | { success: true; data: T; tokenVersion: number }
   | { success: false; error: string; code: string };
+
+type SessionUser = Prisma.UserGetPayload<{ select: typeof sessionUserSelect }>;
+
+/** Chỉ đưa thông tin công khai vào response; version dùng riêng khi ký cookie. */
+function toPublicUser(user: SessionUser): AuthUser {
+  return {
+    id: user.id,
+    name: user.name,
+    phone: user.phone || "",
+    email: user.email,
+    emailVerified: user.emailVerified ? user.emailVerified.toISOString() : null,
+    role: user.role,
+    status: user.status,
+    loyaltyPoints: user.loyaltyPoints,
+    image: user.image,
+  };
+}
 
 export async function registerUser(
   input: RegisterInput,
@@ -30,15 +49,12 @@ export async function registerUser(
         role: "CUSTOMER",
         status: "ACTIVE",
       },
-      select: publicUser,
+      select: sessionUserSelect,
     });
     return {
       success: true,
-      data: {
-        ...user,
-        phone: user.phone || "",
-        emailVerified: user.emailVerified ? user.emailVerified.toISOString() : null,
-      },
+      data: toPublicUser(user),
+      tokenVersion: user.tokenVersion,
     };
   } catch (error) {
     if ((error as { code?: string }).code === "P2002")
@@ -82,17 +98,8 @@ export async function loginUser(
       };
     return {
       success: true,
-      data: {
-        id: user.id,
-        name: user.name,
-        phone: user.phone || "",
-        email: user.email,
-        emailVerified: user.emailVerified ? user.emailVerified.toISOString() : null,
-        role: user.role,
-        status: user.status,
-        loyaltyPoints: user.loyaltyPoints,
-        image: user.image,
-      },
+      data: toPublicUser(user),
+      tokenVersion: user.tokenVersion,
     };
   } catch {
     // Không chuyển sang users.json: tài khoản bị thu hồi quyền phải bị chặn ngay.
@@ -104,12 +111,9 @@ export async function loginUser(
   }
 }
 
-export async function getUserById(id: string): Promise<AuthUser | null> {
-  const user = await db.user.findUnique({ where: { id }, select: publicUser });
-  if (!user || user.status !== "ACTIVE") return null;
-  return {
-    ...user,
-    phone: user.phone || "",
-    emailVerified: user.emailVerified ? user.emailVerified.toISOString() : null,
-  };
+export async function getUserById(id: string, expectedTokenVersion?: number): Promise<AuthUser | null> {
+  const user = await db.user.findUnique({ where: { id }, select: sessionUserSelect });
+  if (!user || user.status !== "ACTIVE"
+    || (expectedTokenVersion !== undefined && user.tokenVersion !== expectedTokenVersion)) return null;
+  return toPublicUser(user);
 }

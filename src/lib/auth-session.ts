@@ -15,11 +15,11 @@ export async function getSession(): Promise<Session | null> {
   const token = cookieStore.get(AUTH_COOKIE.name)?.value;
   if (!token) return null;
 
-  const userId = verifySessionToken(token);
-  if (!userId) return null;
+  const claims = verifySessionToken(token);
+  if (!claims) return null;
 
   try {
-    const user = await getUserById(userId);
+    const user = await getUserById(claims.userId, claims.tokenVersion);
     if (!user) return null;
     return { user };
   } catch {

@@ -39,7 +39,7 @@ const serverSchema = z.object({
   RATE_LIMIT_REVIEW_IP_WINDOW_SECONDS: rateLimitWindow,
   RATE_LIMIT_REVIEW_USER_MAX: rateLimitCount,
   RATE_LIMIT_REVIEW_USER_WINDOW_SECONDS: rateLimitWindow,
-  AUTH_SECRET: z.string().min(16, "AUTH_SECRET phải >= 16 ký tự"),
+  AUTH_SECRET: z.string().min(32, "AUTH_SECRET phải >= 32 ký tự"),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),

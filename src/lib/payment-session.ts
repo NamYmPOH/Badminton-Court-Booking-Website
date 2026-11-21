@@ -12,9 +12,14 @@ export async function requirePaymentUser() {
   } catch {
     token = undefined;
   }
-  const userId = token ? verifySessionToken(token) : null;
-  if (!userId) throw new PaymentError(401, "Vui lòng đăng nhập trước khi đặt sân.");
-  const user = await db.user.findUnique({ where: { id: userId }, select: { id: true, status: true } });
-  if (!user || user.status !== "ACTIVE") throw new PaymentError(401, "Vui lòng đăng nhập bằng tài khoản đang hoạt động.");
+  const claims = token ? verifySessionToken(token) : null;
+  if (!claims) throw new PaymentError(401, "Vui lòng đăng nhập trước khi đặt sân.");
+  const user = await db.user.findUnique({
+    where: { id: claims.userId },
+    select: { id: true, status: true, tokenVersion: true },
+  });
+  if (!user || user.status !== "ACTIVE" || user.tokenVersion !== claims.tokenVersion) {
+    throw new PaymentError(401, "Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.");
+  }
   return user.id;
 }

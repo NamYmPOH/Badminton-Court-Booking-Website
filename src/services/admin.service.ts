@@ -54,7 +54,14 @@ export async function performAdminAction(
       }
       await tx.user.update({
         where: { id: user.id },
-        data: { role: input.role, status: input.status },
+        data: {
+          role: input.role,
+          status: input.status,
+          // Thu hồi cookie cũ cả khi tài khoản sau đó được mở khóa lại.
+          ...(user.role !== input.role || (user.status !== input.status && input.status === "BLOCKED")
+            ? { tokenVersion: { increment: 1 } }
+            : {}),
+        },
       });
       details = {
         before: { role: user.role, status: user.status },

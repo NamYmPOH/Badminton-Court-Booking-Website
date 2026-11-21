@@ -44,7 +44,7 @@ export async function POST(req: Request) {
     }
 
     // Tự động cấp session token để đăng nhập ngay sau khi đăng ký
-    const token = signSessionToken(result.data.id);
+    const token = signSessionToken(result.data.id, result.tokenVersion);
     const cookieStore = cookies();
     cookieStore.set(AUTH_COOKIE.name, token, {
       httpOnly: true,

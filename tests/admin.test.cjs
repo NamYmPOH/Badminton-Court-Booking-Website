@@ -28,12 +28,13 @@ test("session tokens require configured secrets and reject tampering", () => {
   const previous = process.env.AUTH_SECRET;
   try {
     process.env.AUTH_SECRET = "local-test-session-secret-never-use-in-production";
-    const token = signSessionToken("admin");
-    assert.equal(verifySessionToken(token), "admin");
+    const token = signSessionToken("admin", 0);
+    assert.equal(verifySessionToken(token).userId, "admin");
+    assert.equal(verifySessionToken(token).tokenVersion, 0);
     assert.equal(verifySessionToken(token + "changed"), null);
     delete process.env.AUTH_SECRET;
     assert.equal(verifySessionToken(token), null);
-    assert.throws(() => signSessionToken("admin"));
+    assert.throws(() => signSessionToken("admin", 0));
   } finally {
     if (previous === undefined) delete process.env.AUTH_SECRET;
     else process.env.AUTH_SECRET = previous;
@@ -159,8 +160,8 @@ test("venue registration never accepts an owner ID, approval, or role from clien
 function database(patch = {}, failAudit = false) {
   let state = {
     users: [
-      { id: "admin", name: "Administrator", role: "ADMIN", status: "ACTIVE" },
-      { id: "customer", name: "Customer", role: "CUSTOMER", status: "ACTIVE" },
+      { id: "admin", name: "Administrator", role: "ADMIN", status: "ACTIVE", tokenVersion: 0 },
+      { id: "customer", name: "Customer", role: "CUSTOMER", status: "ACTIVE", tokenVersion: 0 },
     ],
     booking: {
       id: "b",
@@ -200,11 +201,16 @@ function database(patch = {}, failAudit = false) {
             copy.users.filter(
               (u) => u.role === "ADMIN" && u.status === "ACTIVE",
             ).length,
-          update: async ({ where, data }) =>
-            Object.assign(
-              copy.users.find((u) => u.id === where.id),
-              data,
-            ),
+          update: async ({ where, data }) => {
+            const user = copy.users.find((u) => u.id === where.id);
+            const { tokenVersion, ...fields } = data;
+            Object.assign(user, fields);
+            if (tokenVersion !== undefined) {
+              user.tokenVersion = typeof tokenVersion === "number"
+                ? tokenVersion : user.tokenVersion + tokenVersion.increment;
+            }
+            return user;
+          },
         },
         venue: {
           findUnique: async ({ where }) => {
@@ -351,6 +357,38 @@ test("venue approval rejects missing courts, prices or blocked owners", async ()
       (e) => e.status === 409,
     );
   }
+});
+
+test("USER_ACCESS revokes sessions for role changes and blocks; unlocking does not restore old tokens", async () => {
+  const db = database();
+  const change = (role, status) => performAdminAction(
+    db, "admin", action("USER_ACCESS", { id: "customer", role, status }),
+  );
+  await change("STAFF", "ACTIVE");
+  assert.equal(db.state.users[1].tokenVersion, 1);
+  await change("STAFF", "ACTIVE");
+  assert.equal(db.state.users[1].tokenVersion, 1, "Lưu cùng quyền không thu hồi phiên vô cớ");
+  await change("STAFF", "BLOCKED");
+  assert.equal(db.state.users[1].tokenVersion, 2);
+  await change("STAFF", "ACTIVE");
+  assert.equal(db.state.users[1].tokenVersion, 2, "Mở khóa không phục hồi version cũ");
+  await change("CUSTOMER", "ACTIVE");
+  assert.equal(db.state.users[1].tokenVersion, 3);
+  assert.equal(db.state.audits.length, 5);
+});
+
+test("USER_ACCESS rolls back session revocation together with permissions when the audit fails", async () => {
+  const db = database({}, true);
+  await assert.rejects(
+    performAdminAction(db, "admin", action("USER_ACCESS", {
+      id: "customer", role: "STAFF", status: "BLOCKED",
+    })),
+    /audit unavailable/,
+  );
+  assert.deepEqual(db.state.users[1], {
+    id: "customer", name: "Customer", role: "CUSTOMER", status: "ACTIVE", tokenVersion: 0,
+  });
+  assert.equal(db.state.audits.length, 0);
 });
 test("manual reconciliation checks stored bank evidence and refuses reused/expired/mismatched payments", async () => {
   Object.assign(process.env, {

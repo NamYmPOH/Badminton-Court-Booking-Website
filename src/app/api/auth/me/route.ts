@@ -11,13 +11,13 @@ export async function GET() {
     return apiOk({ user: null });
   }
 
-  const userId = verifySessionToken(token);
-  if (!userId) {
+  const claims = verifySessionToken(token);
+  if (!claims) {
     return apiOk({ user: null });
   }
 
   try {
-    const user = await getUserById(userId);
+    const user = await getUserById(claims.userId, claims.tokenVersion);
     return apiOk({ user });
   } catch { return apiError("SERVICE_UNAVAILABLE", "Không thể kết nối hệ thống tài khoản.", 503); }
 }

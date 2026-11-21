@@ -30,7 +30,7 @@ export async function POST(req: Request) {
     }
 
     // Cấp session token qua cookie
-    const token = signSessionToken(result.data.id);
+    const token = signSessionToken(result.data.id, result.tokenVersion);
     const cookieStore = cookies();
     cookieStore.set(AUTH_COOKIE.name, token, {
       httpOnly: true,

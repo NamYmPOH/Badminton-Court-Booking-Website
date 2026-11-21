@@ -8,14 +8,19 @@ function sessionSecret() {
 const COOKIE_NAME = "sb_session";
 const MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 ngày
 
-interface TokenPayload {
+export interface SessionTokenPayload {
   userId: string;
+  tokenVersion: number;
   exp: number;
 }
 
-export function signSessionToken(userId: string): string {
-  const payload: TokenPayload = {
+export function signSessionToken(userId: string, tokenVersion: number): string {
+  if (typeof userId !== "string" || !userId || !Number.isSafeInteger(tokenVersion) || tokenVersion < 0) {
+    throw new Error("Thông tin phiên đăng nhập không hợp lệ.");
+  }
+  const payload: SessionTokenPayload = {
     userId,
+    tokenVersion,
     exp: Math.floor(Date.now() / 1000) + MAX_AGE_SECONDS,
   };
   const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -26,7 +31,7 @@ export function signSessionToken(userId: string): string {
   return `${data}.${signature}`;
 }
 
-export function verifySessionToken(token: string): string | null {
+export function verifySessionToken(token: string): SessionTokenPayload | null {
   try {
     const parts = token.split(".");
     if (parts.length !== 2) return null;
@@ -44,13 +49,15 @@ export function verifySessionToken(token: string): string | null {
     }
 
     const payloadRaw = Buffer.from(data, "base64url").toString("utf-8");
-    const payload = JSON.parse(payloadRaw) as TokenPayload;
+    const payload = JSON.parse(payloadRaw) as SessionTokenPayload;
 
-    if (typeof payload.userId !== "string" || !payload.userId || !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) {
+    if (typeof payload.userId !== "string" || !payload.userId
+      || !Number.isSafeInteger(payload.tokenVersion) || payload.tokenVersion < 0
+      || !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) {
       return null; // Token expired
     }
 
-    return payload.userId;
+    return { userId: payload.userId, tokenVersion: payload.tokenVersion, exp: payload.exp };
   } catch {
     return null;
   }
