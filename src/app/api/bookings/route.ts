@@ -4,6 +4,7 @@ import { bookingRequestSchema } from "@/lib/booking-request";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
 import { bookingDetails, createReservation, publicBooking } from "@/services/reservation.service";
 import { assertSameOrigin } from "@/lib/admin-policy";
+import { rateLimitIp, rateLimitIdentifier, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +13,8 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     const userId = await requirePaymentUser();
+    await rateLimitIp(request, "BOOKING_IP");
+    await rateLimitIdentifier("BOOKING_USER", userId);
     const user = await db.user.findUnique({
       where: { id: userId },
       select: { role: true, status: true },
@@ -29,7 +32,7 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new PaymentError(400, "Thông tin đặt sân không hợp lệ.");
     const booking = await createReservation(db, userId, parsed.data);
     return Response.json({ success: true, booking: publicBooking(booking) }, { status: 201, headers: { "Cache-Control": "no-store" } });
-  } catch (error) { return paymentErrorResponse(error); }
+  } catch (error) { return rateLimitErrorResponse(error) ?? paymentErrorResponse(error); }
 }
 
 export async function GET() {

@@ -38,6 +38,11 @@ function setupTestEnvironment() {
     '@/lib/payment-session': {
       requirePaymentUser: async () => 'user-123',
     },
+    '@/lib/rate-limit': {
+      rateLimitIp: async () => {},
+      rateLimitIdentifier: async () => {},
+      rateLimitErrorResponse: () => null,
+    },
     '@/lib/admin-policy': {
       assertSameOrigin: () => {},
     },

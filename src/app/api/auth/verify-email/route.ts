@@ -8,6 +8,7 @@ import {
 } from "@/services/email.service";
 import { paymentErrorResponse, PaymentError } from "@/lib/sepay";
 import { assertSameOrigin } from "@/lib/admin-policy";
+import { rateLimitIp, rateLimitIdentifier, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +45,9 @@ export async function POST(request: Request) {
     const payload = parseResult.data;
 
     if (payload.action === "send") {
+      await rateLimitIp(request, "VERIFY_EMAIL_IP");
+      await rateLimitIdentifier("VERIFY_EMAIL_IDENTIFIER", `user:${userId}`);
+      await rateLimitIdentifier("VERIFY_EMAIL_IDENTIFIER", `email:${payload.email}`);
       const result = await sendEmailVerification(userId, payload.email);
       return NextResponse.json({
         success: result.success,
@@ -81,6 +85,6 @@ export async function POST(request: Request) {
 
     throw new PaymentError(400, "Thao tác không được hỗ trợ.");
   } catch (error) {
-    return paymentErrorResponse(error);
+    return rateLimitErrorResponse(error) ?? paymentErrorResponse(error);
   }
 }

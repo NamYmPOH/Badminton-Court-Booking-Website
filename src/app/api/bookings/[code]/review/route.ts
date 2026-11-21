@@ -4,6 +4,7 @@ import { assertSameOrigin } from "@/lib/admin-policy";
 import { PaymentError, paymentErrorResponse } from "@/lib/sepay";
 import type { ReviewPhotoInput } from "@/lib/review-images";
 import { submitBookingReview } from "@/services/review.service";
+import { rateLimitIp, rateLimitIdentifier, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,6 +41,8 @@ export async function POST(request: Request, { params }: { params: { code: strin
   try {
     assertSameOrigin(request);
     const userId = await requirePaymentUser();
+    await rateLimitIp(request, "REVIEW_IP");
+    await rateLimitIdentifier("REVIEW_USER", userId);
     const contentType = request.headers.get("content-type") || "";
     const raw = await readRawStreamBody(request, MAX_REVIEW_PAYLOAD_BYTES);
     const photos: ReviewPhotoInput[] = [];
@@ -92,7 +95,7 @@ export async function POST(request: Request, { params }: { params: { code: strin
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (error) {
-    return paymentErrorResponse(error);
+    return rateLimitErrorResponse(error) ?? paymentErrorResponse(error);
   }
 }
 

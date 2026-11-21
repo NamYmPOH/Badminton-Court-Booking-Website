@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { loginUser } from "@/services/auth.service";
 import { signSessionToken, AUTH_COOKIE } from "@/lib/auth-token";
 import { apiOk, apiError, handleApiError } from "@/lib/http";
+import { rateLimitIp, rateLimitIdentifier, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 const loginSchema = z.object({
   identifier: z.string().min(1, "Vui lòng nhập số điện thoại hoặc email"),
@@ -11,6 +12,7 @@ const loginSchema = z.object({
 
 export async function POST(req: Request) {
   try {
+    await rateLimitIp(req, "LOGIN_IP");
     const body = await req.json();
     const validation = loginSchema.safeParse(body);
 
@@ -20,6 +22,7 @@ export async function POST(req: Request) {
     }
 
     const { identifier, password } = validation.data;
+    await rateLimitIdentifier("LOGIN_IDENTIFIER", identifier);
     const result = await loginUser({ identifier, password });
 
     if (!result.success) {
@@ -39,6 +42,6 @@ export async function POST(req: Request) {
 
     return apiOk({ user: result.data });
   } catch (error) {
-    return handleApiError(error);
+    return rateLimitErrorResponse(error, "auth") ?? handleApiError(error);
   }
 }

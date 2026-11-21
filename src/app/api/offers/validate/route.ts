@@ -3,6 +3,7 @@ import { z } from "zod";
 import { assertSameOrigin } from "@/lib/admin-policy";
 import { paymentErrorResponse, PaymentError, readPaymentBody } from "@/lib/sepay";
 import { validateAndQuoteOffer } from "@/services/partner.service";
+import { rateLimitIp, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ const validateOfferSchema = z.object({
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
+    await rateLimitIp(request, "OFFERS_IP");
     const raw = await readPaymentBody(request, 2048);
     let body: unknown;
     try {
@@ -38,6 +40,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true, ...result });
   } catch (error) {
-    return paymentErrorResponse(error);
+    return rateLimitErrorResponse(error) ?? paymentErrorResponse(error);
   }
 }

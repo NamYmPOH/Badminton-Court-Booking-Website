@@ -5,6 +5,9 @@ import { z } from "zod";
  * Thêm biến mới vào schema tương ứng khi cần.
  */
 
+const rateLimitCount = z.coerce.number().int().min(1).max(100_000).optional();
+const rateLimitWindow = z.coerce.number().int().min(1).max(86_400).optional();
+
 const serverSchema = z.object({
   DATABASE_URL: z.string().url("DATABASE_URL phải là URL hợp lệ"),
   DIRECT_URL: z.string().url().optional(),
@@ -12,6 +15,29 @@ const serverSchema = z.object({
   PUBLIC_CACHE_ENABLED: z.enum(["true", "false"]).optional(),
   PUBLIC_CACHE_TTL_SECONDS: z.coerce.number().int().min(5).max(300).optional(),
   REDIS_CACHE_PREFIX: z.string().min(1).optional(),
+  RATE_LIMIT_PREFIX: z.string().min(1).optional(),
+  RATE_LIMIT_LOGIN_IP_MAX: rateLimitCount,
+  RATE_LIMIT_LOGIN_IP_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_LOGIN_IDENTIFIER_MAX: rateLimitCount,
+  RATE_LIMIT_LOGIN_IDENTIFIER_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_REGISTER_IP_MAX: rateLimitCount,
+  RATE_LIMIT_REGISTER_IP_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_REGISTER_IDENTIFIER_MAX: rateLimitCount,
+  RATE_LIMIT_REGISTER_IDENTIFIER_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_OFFERS_IP_MAX: rateLimitCount,
+  RATE_LIMIT_OFFERS_IP_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_VERIFY_EMAIL_IP_MAX: rateLimitCount,
+  RATE_LIMIT_VERIFY_EMAIL_IP_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_VERIFY_EMAIL_IDENTIFIER_MAX: rateLimitCount,
+  RATE_LIMIT_VERIFY_EMAIL_IDENTIFIER_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_BOOKING_IP_MAX: rateLimitCount,
+  RATE_LIMIT_BOOKING_IP_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_BOOKING_USER_MAX: rateLimitCount,
+  RATE_LIMIT_BOOKING_USER_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_REVIEW_IP_MAX: rateLimitCount,
+  RATE_LIMIT_REVIEW_IP_WINDOW_SECONDS: rateLimitWindow,
+  RATE_LIMIT_REVIEW_USER_MAX: rateLimitCount,
+  RATE_LIMIT_REVIEW_USER_WINDOW_SECONDS: rateLimitWindow,
   AUTH_SECRET: z.string().min(16, "AUTH_SECRET phải >= 16 ký tự"),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),

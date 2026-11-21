@@ -1,9 +1,9 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { cookies } from "next/headers";
 import { registerUser } from "@/services/auth.service";
 import { signSessionToken, AUTH_COOKIE } from "@/lib/auth-token";
 import { apiOk, apiError, handleApiError } from "@/lib/http";
+import { rateLimitIp, rateLimitIdentifier, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 const registerSchema = z.object({
   name: z.string().min(2, "Họ và tên tối thiểu 2 ký tự").max(100),
@@ -20,6 +20,7 @@ const registerSchema = z.object({
 
 export async function POST(req: Request) {
   try {
+    await rateLimitIp(req, "REGISTER_IP");
     const body = await req.json();
     const validation = registerSchema.safeParse(body);
 
@@ -29,6 +30,8 @@ export async function POST(req: Request) {
     }
 
     const { name, phone, password, email } = validation.data;
+    await rateLimitIdentifier("REGISTER_IDENTIFIER", phone);
+    if (email) await rateLimitIdentifier("REGISTER_IDENTIFIER", email);
     const result = await registerUser({
       name,
       phone,
@@ -53,6 +56,6 @@ export async function POST(req: Request) {
 
     return apiOk({ user: result.data });
   } catch (error) {
-    return handleApiError(error);
+    return rateLimitErrorResponse(error, "auth") ?? handleApiError(error);
   }
 }
