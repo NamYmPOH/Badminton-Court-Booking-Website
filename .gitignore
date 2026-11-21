@@ -38,3 +38,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 /supabase/.temp/
+
+# Dữ liệu tài khoản cục bộ không được đưa vào Git
+/src/data/users.json
