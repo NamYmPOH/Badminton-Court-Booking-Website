@@ -22,6 +22,8 @@ const serverSchema = z.object({
   VNPAY_URL: z.string().url().optional(),
   VNPAY_RETURN_URL: z.string().url().optional(),
   CRON_SECRET: z.string().optional(),
+  GOOGLE_GENERATIVE_AI_API_KEY: z.string().optional(),
+  CHAT_MODEL: z.string().optional(),
   S3_BUCKET: z.string().optional(),
   S3_REGION: z.string().optional(),
   S3_ACCESS_KEY_ID: z.string().optional(),

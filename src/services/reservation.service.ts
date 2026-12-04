@@ -164,6 +164,12 @@ export function publicBooking(booking: StoredBooking, config?: SepayConfig) {
   };
 }
 
+/** Đơn của chính người dùng và đơn nhóm họ tham gia; đơn nhóm của người khác bị ẩn thông tin liên hệ. */
+export async function listUserBookings(db: PrismaClient, userId: string) {
+  const bookings = await db.booking.findMany({ where: { OR: [{ userId }, { group: { shares: { some: { userId } } } }] }, include: bookingDetails, orderBy: { createdAt: "desc" }, take: 100 });
+  return bookings.map(b => { const data = publicBooking(b); return b.userId === userId ? data : { ...data, contactName: "", contactPhone: "", note: null, canReview: false }; });
+}
+
 export async function createReservation(db: PrismaClient, userId: string, input: BookingRequest) {
   return serializable(db, async (tx) => {
     const previous = await tx.booking.findUnique({ where: { requestId: input.requestId }, include: bookingDetails });

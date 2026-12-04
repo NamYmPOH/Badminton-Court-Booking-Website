@@ -97,7 +97,7 @@ function cacheFailure(cooldownMs = 5_000) {
   redis?.disconnect();
 }
 
-async function redisConnection(forInvalidation = false): Promise<Redis | null> {
+export async function redisConnection(forInvalidation = false): Promise<Redis | null> {
   if ((!forInvalidation && !enabled()) || !process.env.REDIS_URL || Date.now() < state.cooldownUntil) return null;
   if (state.redis?.status === "ready") return state.redis;
   if (state.connecting) return state.connecting;

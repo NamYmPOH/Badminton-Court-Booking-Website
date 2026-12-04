@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { requirePaymentUser } from "@/lib/payment-session";
 import { bookingRequestSchema } from "@/lib/booking-request";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
-import { bookingDetails, createReservation, publicBooking } from "@/services/reservation.service";
+import { createReservation, listUserBookings, publicBooking } from "@/services/reservation.service";
 import { assertSameOrigin } from "@/lib/admin-policy";
 
 export const runtime = "nodejs";
@@ -35,7 +35,6 @@ export async function POST(request: Request) {
 export async function GET() {
   try {
     const userId = await requirePaymentUser();
-    const bookings = await db.booking.findMany({ where: { OR: [{ userId }, { group: { shares: { some: { userId } } } }] }, include: bookingDetails, orderBy: { createdAt: "desc" }, take: 100 });
-    return Response.json({ success: true, bookings: bookings.map(b => { const data = publicBooking(b); return b.userId === userId ? data : { ...data, contactName: "", contactPhone: "", note: null, canReview: false }; }) }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({ success: true, bookings: await listUserBookings(db, userId) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return paymentErrorResponse(error); }
 }
