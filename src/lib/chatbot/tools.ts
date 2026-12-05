@@ -4,7 +4,7 @@ import { db } from "../db";
 import { bookingDates, formatHour } from "../booking";
 import type { Venue } from "../../types/venue";
 import { getVenueBySlug, getVenues } from "../../services/venue.service";
-import { freeRanges, loadBusyRows } from "../../services/court-availability.service";
+import { chatBookingDurationLimits, freeRanges, isChatBookingDate, loadBusyRows } from "../../services/court-availability.service";
 import { listPublicCoachCatalog } from "../../services/public-coach-catalog";
 import { getPublicOffers } from "../../services/partner.service";
 import { listUserBookings } from "../../services/reservation.service";
@@ -23,6 +23,15 @@ const venueSummary = (v: Venue) => ({
 
 const slug = z.string().trim().min(1).max(120).describe("slug của sân, lấy từ searchVenues");
 
+async function safeToolResult<T>(name: string, load: () => Promise<T>) {
+  try { return await load(); }
+  catch {
+    // Chỉ tên công cụ: không log lỗi SDK/Prisma, câu hỏi hoặc dữ liệu tài khoản.
+    console.warn(name);
+    return { error: "Không thể tải dữ liệu lúc này. Vui lòng thử lại sau." };
+  }
+}
+
 const publicTools = {
   searchVenues: tool({
     description: "Tìm sân cầu lông theo tên/khu vực/giá. Trả về tối đa 5 sân.",
@@ -32,14 +41,14 @@ const publicTools = {
       maxPricePerHour: z.number().int().positive().optional(),
       sort: z.enum(["rating", "price_asc"]).optional(),
     }),
-    execute: async ({ query, district, maxPricePerHour, sort }) =>
-      (await getVenues({ q: query, district, maxPrice: maxPricePerHour, sort })).slice(0, 5).map(venueSummary),
+    execute: async ({ query, district, maxPricePerHour, sort }) => safeToolResult("searchVenues", async () =>
+      (await getVenues({ q: query, district, maxPrice: maxPricePerHour, sort })).slice(0, 5).map(venueSummary)),
   }),
 
   getVenueDetail: tool({
     description: "Chi tiết một sân: giờ mở cửa, số sân con, bảng giá theo khung giờ, tiện ích, thời hạn tự hủy.",
     inputSchema: z.object({ slug }),
-    execute: async ({ slug }) => {
+    execute: async ({ slug }) => safeToolResult("getVenueDetail", async () => {
       const v = await getVenueBySlug(slug);
       if (!v) return { error: "Không tìm thấy sân." };
       return {
@@ -50,20 +59,31 @@ const publicTools = {
         selfCancelBeforeHours: v.cancelBeforeHours,
         pricing: v.pricingRules.map(r => ({ days: r.daysOfWeek.map(d => (d === 7 ? "CN" : `T${d + 1}`)).join(","), time: `${formatHour(r.startMin)}–${formatHour(r.endMin)}`, pricePerHour: r.walkInPrice })),
       };
-    },
+    }),
   }),
 
   checkAvailability: tool({
-    description: "Các khung giờ còn trống của một sân trong một ngày (trong 7 ngày tới), kèm số sân trống và giá/giờ.",
+    description: "Các dải giá còn trống trong 7 ngày tới và giới hạn đặt trước của cơ sở. Chọn các ô 30 phút liên tục trên cùng courtId, đủ minBookingMinutes và không vượt maxBookingMinutes; một dải giá có thể ngắn hơn thời lượng tối thiểu.",
     inputSchema: z.object({ slug, date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("YYYY-MM-DD") }),
-    execute: async ({ slug, date }) => {
-      if (!bookingDates().some(d => d.value === date)) return { error: "Chỉ xem được lịch trống trong 7 ngày tới." };
-      const v = await getVenueBySlug(slug);
-      if (!v) return { error: "Không tìm thấy sân." };
+    execute: async ({ slug, date }) => safeToolResult("checkAvailability", async () => {
       const now = new Date();
+      if (!bookingDates(now).some(d => d.value === date)) return { error: "Chỉ xem được lịch trống trong 7 ngày tới." };
+      const stored = await db.venue.findFirst({
+        where: { slug, status: "ACTIVE" },
+        include: { courts: { orderBy: { sortOrder: "asc" } }, pricing: true },
+      });
+      if (!stored || stored.status !== "ACTIVE") return { error: "Cơ sở này chưa mở đặt sân trực tuyến." };
+      if (!isChatBookingDate(stored, date, now)) return { error: "Ngày này nằm ngoài thời hạn đặt trước của cơ sở." };
+      const v = {
+        ...stored, pricingRules: stored.pricing,
+        courts: stored.courts.map(c => ({ ...c, surface: c.surface || "", isActive: c.status === "ACTIVE" })),
+      };
       const [items, blocks] = await loadBusyRows(db, v.id, new Date(`${date}T00:00:00Z`), now);
-      return { venue: v.name, date, freeRanges: freeRanges(v, date, [...items, ...blocks], now), bookUrl: `/venues/${v.slug}/book` };
-    },
+      return {
+        venue: v.name, date, ...chatBookingDurationLimits(v),
+        freeRanges: freeRanges(v, date, [...items, ...blocks], now), bookUrl: `/venues/${v.slug}/book`,
+      };
+    }),
   }),
 
   searchCoaches: tool({
@@ -73,7 +93,7 @@ const publicTools = {
       specialty: z.string().trim().max(60).optional(),
       district: z.string().trim().max(60).optional(),
     }),
-    execute: async ({ query, specialty, district }) => {
+    execute: async ({ query, specialty, district }) => safeToolResult("searchCoaches", async () => {
       const { coaches } = await listPublicCoachCatalog(db, { q: query, specialty, district, limit: 5 });
       return coaches.map(c => ({
         name: c.name,
@@ -84,13 +104,13 @@ const publicTools = {
         venues: c.venues.map(v => v.name),
         url: `/coaches/${c.id}`,
       }));
-    },
+    }),
   }),
 
   getOffers: tool({
     description: "Các ưu đãi/mã giảm giá đang áp dụng.",
     inputSchema: z.object({}),
-    execute: async () =>
+    execute: async () => safeToolResult("getOffers", async () =>
       (await getPublicOffers(db, { limit: 5 })).map(o => ({
         title: o.title,
         code: o.voucherCode,
@@ -98,7 +118,7 @@ const publicTools = {
         minAmount: o.minAmount,
         validTo: o.validTo.slice(0, 10),
         partner: o.partnerName,
-      })),
+      }))),
   }),
 };
 
@@ -124,15 +144,15 @@ export function chatTools(userId: string | null) {
     getMyBookings: tool({
       description: "Danh sách 10 đơn đặt sân gần nhất của khách đang đăng nhập.",
       inputSchema: z.object({}),
-      execute: async () => (await listUserBookings(db, userId)).slice(0, 10).map(bookingSummary),
+      execute: async () => safeToolResult("getMyBookings", async () => (await listUserBookings(db, userId)).slice(0, 10).map(bookingSummary)),
     }),
     getBookingDetail: tool({
       description: "Chi tiết một đơn đặt sân của khách đang đăng nhập theo mã đơn.",
       inputSchema: z.object({ code: z.string().trim().min(3).max(40) }),
-      execute: async ({ code }) => {
+      execute: async ({ code }) => safeToolResult("getBookingDetail", async () => {
         const b = (await listUserBookings(db, userId)).find(x => x.code.toUpperCase() === code.toUpperCase());
         return b ? bookingSummary(b) : { error: "Không tìm thấy đơn này trong tài khoản của bạn." };
-      },
+      }),
     }),
   };
 }
