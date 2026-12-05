@@ -2,8 +2,9 @@ import Redis from "ioredis";
 import { randomUUID } from "node:crypto";
 import { PaymentError } from "./payment-error";
 
-const COMMAND_TIMEOUT_MS = 250;
-const CONNECT_TIMEOUT_MS = 300;
+// Redis (Upstash Singapore) nằm khác vùng với function Vercel: bắt tay TLS từng vượt 300 ms và luôn bị bỏ.
+const COMMAND_TIMEOUT_MS = 500;
+const CONNECT_TIMEOUT_MS = 1_000;
 const LOCK_MS = 15_000;
 const WAIT_MS = 1_000;
 const MAX_DB_LOADS = 4;
