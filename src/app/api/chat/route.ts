@@ -11,7 +11,7 @@ import { chatTools } from "@/lib/chatbot/tools";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 const bodySchema = z.object({
   messages: z.array(z.object({
@@ -50,8 +50,14 @@ export async function POST(request: Request) {
     if (last?.role !== "user") throw new PaymentError(400, "Thiếu câu hỏi.");
     if (last.parts.reduce((n, p) => n + p.text.length, 0) > 1000) throw new PaymentError(400, "Câu hỏi tối đa 1000 ký tự.");
 
+    const modelId = process.env.CHAT_MODEL || "gemini-3.5-flash";
     const result = streamText({
-      model: google(process.env.CHAT_MODEL || "gemini-3.5-flash"),
+      model: google(modelId),
+      // Suy nghĩ dài + hàng đợi gói miễn phí từng làm vượt giới hạn thời gian của Vercel.
+      providerOptions: modelId.includes("flash") ? { google: { thinkingConfig: { thinkingLevel: "minimal" } } } : undefined,
+      // Dừng trước maxDuration để còn kịp gửi lỗi về widget thay vì bị cắt ngang.
+      abortSignal: AbortSignal.timeout(50_000),
+      maxRetries: 1,
       instructions: chatSystemPrompt(Boolean(userId)),
       messages: await convertToModelMessages(history as Omit<UIMessage, "id">[]),
       tools: chatTools(userId),
@@ -59,7 +65,10 @@ export async function POST(request: Request) {
       maxOutputTokens: 800,
       onError: () => console.error("Chat stream failed."),
     });
-    return result.toUIMessageStreamResponse({ headers: { "Cache-Control": "no-store" } });
+    return result.toUIMessageStreamResponse({
+      headers: { "Cache-Control": "no-store" },
+      onError: () => "Trợ lý đang quá tải hoặc phản hồi quá lâu, vui lòng thử lại sau ít phút.",
+    });
   } catch (error) {
     return paymentErrorResponse(error);
   }

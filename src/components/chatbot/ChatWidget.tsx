@@ -28,7 +28,8 @@ function RichText({ text }: { text: string }) {
 
 function errorText(error: Error | undefined) {
   if (!error) return "";
-  try { return JSON.parse(error.message).message || "Trợ lý đang bận, vui lòng thử lại."; } catch { return "Trợ lý đang bận, vui lòng thử lại."; }
+  // Lỗi HTTP đến dạng JSON {message}; lỗi giữa luồng đến dạng chữ thuần từ onError của route.
+  try { return JSON.parse(error.message).message || "Trợ lý đang bận, vui lòng thử lại."; } catch { return error.message || "Trợ lý đang bận, vui lòng thử lại."; }
 }
 
 export function ChatWidget() {
@@ -38,6 +39,9 @@ export function ChatWidget() {
   const { messages, sendMessage, status, error } = useChat();
   const listRef = useRef<HTMLDivElement>(null);
   const busy = status === "submitted" || status === "streaming";
+  const last = messages[messages.length - 1];
+  // Luồng có thể đóng mà không có chữ và không báo lỗi (vd. bị ngắt giữa chừng).
+  const noReply = status === "ready" && !error && last && (last.role === "user" || !last.parts.some(p => p.type === "text" && p.text.trim()));
 
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight }); }, [messages, status]);
 
@@ -98,6 +102,7 @@ export function ChatWidget() {
             })}
             {busy && <p className="flex items-center gap-2 text-muted"><Loader2 className="h-4 w-4 animate-spin" /> Đang trả lời…</p>}
             {error && <p role="alert" className="text-danger">{errorText(error)}</p>}
+            {noReply && <p role="alert" className="text-danger">Không nhận được câu trả lời, vui lòng thử lại.</p>}
           </div>
 
           <form onSubmit={e => { e.preventDefault(); send(input); }} className="flex gap-2 border-t border-border p-3">
