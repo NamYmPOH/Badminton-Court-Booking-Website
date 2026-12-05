@@ -50,7 +50,7 @@ export async function POST(request: Request) {
     if (last?.role !== "user") throw new PaymentError(400, "Thiếu câu hỏi.");
     if (last.parts.reduce((n, p) => n + p.text.length, 0) > 1000) throw new PaymentError(400, "Câu hỏi tối đa 1000 ký tự.");
 
-    const modelId = process.env.CHAT_MODEL || "gemini-3.5-flash";
+    const modelId = process.env.CHAT_MODEL || "gemini-3.5-flash-lite";
     const result = streamText({
       model: google(modelId),
       // Suy nghĩ dài + hàng đợi gói miễn phí từng làm vượt giới hạn thời gian của Vercel.
