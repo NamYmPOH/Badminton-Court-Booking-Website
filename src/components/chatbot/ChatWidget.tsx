@@ -6,6 +6,9 @@ import { usePathname } from "next/navigation";
 import * as Popover from "@radix-ui/react-popover";
 import { useChat } from "@ai-sdk/react";
 import { Loader2, MessageCircle, Send, X } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
+import { CHAT_INTERRUPTED_MESSAGE, CHAT_QUESTION_MAX_CHARACTERS, internalChatPath } from "@/lib/chatbot/client-policy";
+import { ChatWidgetTransport } from "@/lib/chatbot/client-transport";
 
 const SUGGESTIONS = ["Sân nào còn trống tối nay?", "Chính sách hủy sân thế nào?", "Đơn đặt sân của tôi"];
 
@@ -16,7 +19,7 @@ function RichText({ text }: { text: string }) {
     <>
       {parts.map((part, i) => {
         const m = part.match(/^\[([^\]]+)\]\((\/[^)\s]*)\)$/);
-        return m && !m[2].startsWith("//") ? (
+        return m && typeof location !== "undefined" && internalChatPath(m[2], location.origin) ? (
           <Link key={i} href={m[2]} className="font-semibold text-court-600 underline dark:text-court-300">{m[1]}</Link>
         ) : (
           <Fragment key={i}>{part.replace(/\*\*/g, "")}</Fragment>
@@ -33,24 +36,49 @@ function errorText(error: Error | undefined) {
 }
 
 export function ChatWidget() {
+  const { user, isLoading } = useAuth();
+  // Chờ xác thực xong; key mới bỏ toàn bộ tin nhắn, bản nháp và lỗi của tài khoản cũ.
+  if (isLoading) return null;
+  const chatId = user ? `smashbook-chat:user:${user.id}` : "smashbook-chat:guest";
+  return <ScopedChatWidget key={chatId} chatId={chatId} />;
+}
+
+function ScopedChatWidget({ chatId }: { chatId: string }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
-  const { messages, sendMessage, status, error } = useChat();
+  const [interruption, setInterruption] = useState("");
+  const [transport] = useState(() => new ChatWidgetTransport());
+  const active = useRef(true);
+  const { messages, sendMessage, stop, status, error } = useChat({
+    id: chatId,
+    transport,
+    onFinish: ({ isAbort, isDisconnect }) => {
+      if (active.current && (isAbort || isDisconnect)) setInterruption(CHAT_INTERRUPTED_MESSAGE);
+    },
+  });
   const listRef = useRef<HTMLDivElement>(null);
   const busy = status === "submitted" || status === "streaming";
   const last = messages[messages.length - 1];
   // Luồng có thể đóng mà không có chữ và không báo lỗi (vd. bị ngắt giữa chừng).
-  const noReply = status === "ready" && !error && last && (last.role === "user" || !last.parts.some(p => p.type === "text" && p.text.trim()));
+  const noReply = status === "ready" && !error && !interruption && last && (last.role === "user" || !last.parts.some(p => p.type === "text" && p.text.trim()));
 
   useEffect(() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight }); }, [messages, status]);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      void stop();
+    };
+  }, [stop]);
 
   if (pathname.startsWith("/admin") || pathname.startsWith("/venue-operations") || pathname.startsWith("/checkout")) return null;
 
   const send = (text: string) => {
     const value = text.trim();
     if (!value || busy) return;
-    sendMessage({ text: value.slice(0, 1000) });
+    setInterruption("");
+    void sendMessage({ text: value.slice(0, CHAT_QUESTION_MAX_CHARACTERS) });
     setInput("");
   };
 
@@ -102,6 +130,7 @@ export function ChatWidget() {
             })}
             {busy && <p className="flex items-center gap-2 text-muted"><Loader2 className="h-4 w-4 animate-spin" /> Đang trả lời…</p>}
             {error && <p role="alert" className="text-danger">{errorText(error)}</p>}
+            {!error && interruption && <p role="alert" className="text-danger">{interruption}</p>}
             {noReply && <p role="alert" className="text-danger">Không nhận được câu trả lời, vui lòng thử lại.</p>}
           </div>
 
@@ -111,7 +140,7 @@ export function ChatWidget() {
               id="chat-input"
               value={input}
               onChange={e => setInput(e.target.value)}
-              maxLength={1000}
+              maxLength={CHAT_QUESTION_MAX_CHARACTERS}
               placeholder="Nhập câu hỏi…"
               autoComplete="off"
               className="flex-1 rounded-xl border border-border bg-bg px-3 py-2 text-sm outline-none focus:border-court-500"
