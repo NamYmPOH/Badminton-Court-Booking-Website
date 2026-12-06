@@ -9,6 +9,24 @@ export interface SelectedSlot {
 }
 
 export const formatHour = (min: number) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+
+type BookingTimeRange = Pick<SelectedSlot, "courtId" | "courtName" | "startMin" | "endMin"> & { date: string };
+
+export function bookingTimeRanges(items: readonly BookingTimeRange[]): BookingTimeRange[] {
+  const ordered = [...items].sort((a, b) =>
+    a.date.localeCompare(b.date) || a.courtId.localeCompare(b.courtId) || a.startMin - b.startMin
+  );
+  const ranges: BookingTimeRange[] = [];
+  for (const item of ordered) {
+    const previous = ranges[ranges.length - 1];
+    if (previous && previous.date === item.date && previous.courtId === item.courtId && previous.endMin === item.startMin) {
+      previous.endMin = item.endMin;
+    } else {
+      ranges.push({ ...item });
+    }
+  }
+  return ranges;
+}
 export const vietnamDate = (now = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 export function bookingDates(now = new Date()) {
   const today = vietnamDate(now);

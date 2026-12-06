@@ -6,6 +6,7 @@ import Link from "next/link";
 import { getUserBookings } from "@/services/booking.service";
 import type { Booking } from "@/types/booking";
 import { formatVND } from "@/lib/utils";
+import { bookingTimeRanges, formatHour } from "@/lib/booking";
 import {
   Calendar,
   Clock,
@@ -79,12 +80,6 @@ function BookingsContent() {
       isMounted = false;
     };
   }, [currentTab, refreshKey]);
-
-  const formatHour = (min: number): string => {
-    const h = Math.floor(min / 60);
-    const m = min % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
-  };
 
   const renderBookingStatusBadge = (status: Booking["status"]) => {
     switch (status) {
@@ -367,25 +362,26 @@ function BookingsContent() {
                     <span className="line-clamp-1">{booking.venueAddress}</span>
                   </div>
 
-                  <div className="mt-2.5 flex flex-wrap items-center gap-3 text-xs font-medium text-ink">
-                    <div className="flex items-center gap-1">
-                      <Calendar size={13} className="text-court-500" />
-                      <span>{booking.items[0]?.date}</span>
+                  {bookingTimeRanges(booking.items).map((range) => (
+                    <div key={`${range.date}-${range.courtId}-${range.startMin}`} className="mt-2.5 flex flex-wrap items-center gap-3 text-xs font-medium text-ink">
+                      <div className="flex items-center gap-1">
+                        <Calendar size={13} className="text-court-500" />
+                        <span>{range.date}</span>
+                      </div>
+                      <span>•</span>
+                      <div className="flex items-center gap-1">
+                        <Clock size={13} className="text-court-500" />
+                        <span>
+                          {formatHour(range.startMin)} – {formatHour(range.endMin)}
+                        </span>
+                      </div>
+                      <span>•</span>
+                      <div className="flex items-center gap-1">
+                        <Layers size={13} className="text-court-500" />
+                        <span>{range.courtName}</span>
+                      </div>
                     </div>
-                    <span>•</span>
-                    <div className="flex items-center gap-1">
-                      <Clock size={13} className="text-court-500" />
-                      <span>
-                        {formatHour(booking.items[0]?.startMin ?? 0)} –{" "}
-                        {formatHour(booking.items[0]?.endMin ?? 0)}
-                      </span>
-                    </div>
-                    <span>•</span>
-                    <div className="flex items-center gap-1">
-                      <Layers size={13} className="text-court-500" />
-                      <span>{booking.items[0]?.courtName}</span>
-                    </div>
-                  </div>
+                  ))}
                 </div>
 
                 <div className="sm:text-right">
