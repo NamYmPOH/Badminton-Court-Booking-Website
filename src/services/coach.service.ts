@@ -21,6 +21,7 @@ import { evaluateCustomerCoachCancellation } from "../lib/cancellation-policy";
 import { refundLedger, reserveRefund } from "./refund.service";
 import { serializable } from "./sepay.service";
 import { completeBookingSettlement } from "./settlement.service";
+import { dispatchBookingOutboxBestEffort } from "./booking-email.service";
 import { invalidatePublicCoachCache } from "../lib/public-cache";
 import { listPublicCoachCatalog, publicCoachCatalog } from "./public-coach-catalog";
 
@@ -668,7 +669,8 @@ export async function cancelCoachBookingByCoach(
   coachBookingId: string,
   reason: string
 ) {
-  return serializable(database, async (tx) => {
+  const txOutcome = await serializable(database, async (tx) => {
+    let outboxId: string | null = null;
     const actor = await tx.user.findUnique({ where: { id: userId }, select: { status: true } });
     if (!actor || actor.status !== "ACTIVE") throw new PaymentError(403, "Tài khoản không hoạt động.");
     const profile = await tx.coachProfile.findUnique({ where: { userId } });
@@ -682,10 +684,13 @@ export async function cancelCoachBookingByCoach(
     }
     if (coachBooking.status === "CANCELLED") {
       return {
-        success: true,
-        refundedFee: coachBooking.fee,
-        refundAmount: (coachBooking as { refundAmount?: number }).refundAmount ?? 0,
-        alreadyCancelled: true,
+        payload: {
+          success: true,
+          refundedFee: coachBooking.fee,
+          refundAmount: (coachBooking as { refundAmount?: number }).refundAmount ?? 0,
+          alreadyCancelled: true,
+        },
+        outboxId: null as string | null,
       };
     }
     const booking = coachBooking.bookingItem.booking;
@@ -783,7 +788,7 @@ export async function cancelCoachBookingByCoach(
       await tx.groupPaymentIntent.updateMany({ where: { groupId: group.id, status: "OPEN" }, data: { status: "CLOSED" } });
     }
     if (after.available >= nextTotal) {
-      await completeBookingSettlement(tx, { bookingId: booking.id, voucherId: booking.voucherId,
+      outboxId = await completeBookingSettlement(tx, { bookingId: booking.id, voucherId: booking.voucherId,
         groupId: group?.id, actorId: userId, actorName: "Huấn luyện viên", excludeCoachBookingId: coachBooking.id });
     }
     await tx.adminAudit.create({ data: { actorId: userId, actorName: "Huấn luyện viên", action: "COACH_CANCEL", entityId: booking.id,
@@ -792,8 +797,15 @@ export async function cancelCoachBookingByCoach(
       title: "Huấn luyện viên đã hủy buổi dạy",
       body: `Phí HLV ${refundedFee.toLocaleString("vi-VN")}đ đã được bỏ khỏi đơn ${booking.code}. Số tiền chờ hoàn: ${refundAmount.toLocaleString("vi-VN")}đ. Sân vẫn được giữ nguyên.`,
     } });
-    return { success: true, refundedFee, refundAmount };
+    return {
+      payload: { success: true, refundedFee, refundAmount },
+      outboxId,
+    };
   });
+  if (txOutcome.outboxId) {
+    await dispatchBookingOutboxBestEffort(database, txOutcome.outboxId);
+  }
+  return txOutcome.payload;
 }
 
 async function resolveTargetCoachBooking(

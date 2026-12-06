@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { db } from "@/lib/db";
+import { getEmailAppOrigin, getResendConfig, sendEmailViaResend } from "@/lib/resend-email";
 
 const VERIFY_COOLDOWN_SECONDS = 60;
 const TOKEN_TTL_HOURS = 24;
@@ -20,19 +21,6 @@ export interface ConfirmVerificationResult {
 
 function hashToken(rawToken: string): string {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
-}
-
-function getAppOrigin(): string {
-  if (process.env.NEXTAUTH_URL) {
-    return process.env.NEXTAUTH_URL.replace(/\/$/, "");
-  }
-  if (process.env.VERCEL_ENV === "production" && process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return "https://" + process.env.VERCEL_PROJECT_PRODUCTION_URL;
-  }
-  if (process.env.VERCEL_URL) {
-    return `https://${process.env.VERCEL_URL.replace(/\/$/, "")}`;
-  }
-  return "http://localhost:3000";
 }
 
 /**
@@ -67,9 +55,7 @@ export async function sendEmailVerification(
   userId: string,
   targetEmail: string
 ): Promise<SendVerificationResult> {
-  const resendApiKey = process.env.RESEND_API_KEY?.trim();
-  const fromEmail = process.env.EMAIL_FROM?.trim() || process.env.SYSTEM_SENDER_EMAIL?.trim();
-  if (!resendApiKey || !fromEmail) {
+  if (!getResendConfig()) {
     console.warn("[EMAIL_SERVICE] Thiếu cấu hình gửi email Resend.");
     return { success: false, status: 503, message: "Dịch vụ gửi email chưa được cấu hình. Vui lòng thử lại sau." };
   }
@@ -137,12 +123,11 @@ export async function sendEmailVerification(
   });
 
   // 5. Xây dựng liên kết xác nhận trang web (anti-scanner: không tự tiêu thụ token qua GET)
-  const origin = getAppOrigin();
+  const origin = getEmailAppOrigin();
   const verifyUrl = `${origin}/verify-email?token=${rawToken}`;
 
   // 6. Gửi qua dịch vụ Email (Resend)
-  try {
-    const emailHtml = `
+  const emailHtml = `
 <!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -180,33 +165,21 @@ export async function sendEmailVerification(
   </div>
 </body>
 </html>
-    `;
+  `;
 
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${resendApiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [emailNormalized],
-        subject: "[SmashBook] Xác nhận địa chỉ email tài khoản của bạn",
-        html: emailHtml,
-        text: "Xác thực email SmashBook: " + verifyUrl + "\nLiên kết có hiệu lực trong 24 giờ.",
-      }),
-    });
+  const sendResult = await sendEmailViaResend({
+    to: emailNormalized,
+    subject: "[SmashBook] Xác nhận địa chỉ email tài khoản của bạn",
+    html: emailHtml,
+    text: "Xác thực email SmashBook: " + verifyUrl + "\nLiên kết có hiệu lực trong 24 giờ.",
+  });
 
-    if (response.ok) {
-      return {
-        success: true,
-        message: "Đã gửi thư xác thực. Vui lòng kiểm tra hộp thư đến hoặc thư rác.",
-        cooldownSeconds: VERIFY_COOLDOWN_SECONDS,
-      };
-    }
-    console.warn("[EMAIL_SERVICE] Resend từ chối gửi email:", response.status);
-  } catch {
-    console.warn("[EMAIL_SERVICE] Không kết nối được với Resend.");
+  if (sendResult.ok) {
+    return {
+      success: true,
+      message: "Đã gửi thư xác thực. Vui lòng kiểm tra hộp thư đến hoặc thư rác.",
+      cooldownSeconds: VERIFY_COOLDOWN_SECONDS,
+    };
   }
 
   await db.verificationToken.deleteMany({ where: { token: hashedToken } });

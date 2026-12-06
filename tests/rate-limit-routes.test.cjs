@@ -9,6 +9,10 @@ const compile = file => ts.transpileModule(fs.readFileSync(file, 'utf8'), {
 const errorModule = { exports: {} };
 new Function('module', 'exports', compile('src/lib/payment-error.ts'))(errorModule, errorModule.exports);
 const { PaymentError } = errorModule.exports;
+const authValidationModule = { exports: {} };
+new Function('require', 'module', 'exports', compile('src/lib/auth-validation.ts'))(
+  require, authValidationModule, authValidationModule.exports,
+);
 
 function setup(file, options = {}) {
   const calls = { service: 0, cookies: 0, limits: [] };
@@ -29,6 +33,7 @@ function setup(file, options = {}) {
     'next/headers': { cookies: () => ({ set: () => { calls.cookies++; } }) },
     '@/services/auth.service': { loginUser: authService, registerUser: authService },
     '@/lib/auth-token': { signSessionToken: () => 'unit-test-token', AUTH_COOKIE: { name: 'auth', maxAge: 60 } },
+    '@/lib/auth-validation': authValidationModule.exports,
     '@/lib/http': {
       apiOk: data => Response.json({ ok: true, data }),
       apiError: (code, message, status) => Response.json({ ok: false, error: { code, message } }, { status }),

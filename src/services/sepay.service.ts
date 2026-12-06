@@ -6,6 +6,10 @@ import { serializable } from "../lib/transaction";
 import { extractGroupCode } from "../lib/group-payment";
 import { settleGroupTransfer } from "./group-payment.service";
 import { recordVoucherConsumption } from "./settlement.service";
+import {
+  dispatchBookingOutboxBestEffort,
+  enqueueBookingConfirmationOutbox,
+} from "./booking-email.service";
 export { serializable } from "../lib/transaction";
 
 export async function receiveSepayPayment(db: PrismaClient, event: SepayEvent, config: SepayConfig) {
@@ -15,17 +19,23 @@ export async function receiveSepayPayment(db: PrismaClient, event: SepayEvent, c
   const hasGroupReference = /GP[A-F0-9]{24}/i.test(event.content);
   const code = hasGroupReference ? null : extractBookingCode(event.content);
   let receiptBookingCode = code;
-  return serializable(db, async tx => {
+  const txOutcome = await serializable(db, async tx => {
     const previous = await tx.sepayReceipt.findUnique({ where: { transactionId } });
     if (previous) {
       if (previous.fingerprint !== fingerprint) throw new PaymentError(409, "ID giao dịch trùng nhưng dữ liệu khác.");
-      return { result: "DUPLICATE", originalResult: previous.result };
+      return {
+        outcome: { result: "DUPLICATE" as const, originalResult: previous.result },
+        outboxId: null as string | null,
+      };
     }
     let result = "REVIEW_BOOKING_CODE";
+    let outboxId: string | null = null;
     if (event.transferType !== "in") result = "IGNORED_OUTGOING";
     else if (groupCode) {
       const outcome = await settleGroupTransfer(tx, groupCode, event);
-      result = outcome.result; receiptBookingCode = outcome.bookingCode;
+      result = outcome.result;
+      receiptBookingCode = outcome.bookingCode;
+      outboxId = outcome.outboxId ?? null;
     }
     else if (hasGroupReference) result = "REVIEW_GROUP_CODE";
     else if (event.accountNumber !== config.BANK_ACCOUNT_NO
@@ -64,12 +74,20 @@ export async function receiveSepayPayment(db: PrismaClient, event: SepayEvent, c
             status: "PAID", txnRef: `SEPAY-${transactionId}`, providerTxnNo: transactionId,
             paidAt: now, rawPayload: event as Prisma.InputJsonObject,
           } });
+          outboxId = await enqueueBookingConfirmationOutbox(tx, booking.id);
           result = "PAID";
         }
       }
     }
     // Ghi nhận cả giao dịch cần đối soát; commit receipt và booking cùng lúc rồi mới ACK.
     await tx.sepayReceipt.create({ data: { transactionId, fingerprint, bookingCode: receiptBookingCode, result, payload: event as Prisma.InputJsonObject } });
-    return { result };
+    return {
+      outcome: { result },
+      outboxId,
+    };
   });
+  if (txOutcome.outboxId) {
+    await dispatchBookingOutboxBestEffort(db, txOutcome.outboxId);
+  }
+  return txOutcome.outcome;
 }

@@ -28,6 +28,10 @@ import {
 } from "../lib/group-payment";
 import { operatorVenueScope } from "../lib/venue-operations";
 import { recordVoucherConsumption } from "./settlement.service";
+import {
+  dispatchBookingOutboxBestEffort,
+  enqueueBookingConfirmationOutbox,
+} from "./booking-email.service";
 
 const include = {
   booking: { include: { items: { include: { court: true } }, venue: true } },
@@ -185,7 +189,7 @@ async function newIntent(
   return intent;
 }
 
-export async function sync(tx: Tx, groupId: string) {
+export async function sync(tx: Tx, groupId: string): Promise<string | null> {
   const g = await tx.bookingGroup.findUniqueOrThrow({
     where: { id: groupId },
     include,
@@ -195,7 +199,8 @@ export async function sync(tx: Tx, groupId: string) {
     throw new PaymentError(409, "Bảng chia không khớp tổng đơn.");
   const paid = totals.remaining === 0;
   const confirm = paid || totals.canConfirm;
-  const wasAlreadyPaid = g.booking.paymentStatus === "PAID";
+  const wasAlreadyConfirmedAndPaid =
+    g.booking.status === "CONFIRMED" && g.booking.paymentStatus === "PAID";
   await tx.booking.update({
     where: { id: g.bookingId },
     data: {
@@ -238,6 +243,10 @@ export async function sync(tx: Tx, groupId: string) {
       data: { status: "CLOSED" },
     });
   }
+  if (paid && confirm && !wasAlreadyConfirmedAndPaid) {
+    return enqueueBookingConfirmationOutbox(tx, g.bookingId);
+  }
+  return null;
 }
 
 export async function closeGroup(
@@ -488,7 +497,8 @@ export async function groupAction(
   input: GroupAction,
   config?: SepayConfig,
 ) {
-  return serializable(db, async (tx) => {
+  const txOutcome = await serializable(db, async (tx) => {
+    let outboxId: string | null = null;
     await activeUser(tx, userId);
     const g = await load(tx, inviteToken);
     const leader = g.booking.userId === userId;
@@ -505,7 +515,7 @@ export async function groupAction(
       throw new PaymentError(403, "Bạn chưa tham gia nhóm này.");
 
     if (input.action === "JOIN") {
-      if (own) return { success: true };
+      if (own) return { response: { success: true }, outboxId: null as string | null };
       if (
         g.closedAt ||
         !["PENDING_PAYMENT", "CONFIRMED"].includes(g.booking.status) ||
@@ -604,7 +614,7 @@ export async function groupAction(
         where: { id: { in: input.shareIds } },
         data: { cashApprovedAt: new Date() },
       });
-      await sync(tx, g.id);
+      outboxId = await sync(tx, g.id);
       await audit(tx, userId, g, input.action, input.reason, {
         shareIds: input.shareIds,
       });
@@ -627,7 +637,7 @@ export async function groupAction(
         data: { paymentId: payment.id, cashRequested: true, cashApprovedAt: new Date() },
       });
       // The old bank intent remains recognizable, but cannot settle shares already collected.
-      await sync(tx, g.id);
+      outboxId = await sync(tx, g.id);
       await audit(tx, userId, g, input.action, input.reason, {
         paymentId: payment.id,
         amount: payment.amount,
@@ -697,7 +707,7 @@ export async function groupAction(
             cancelOrigin: !leader ? input.cancelOrigin : undefined,
           },
         );
-        return cancelResult;
+        return { response: cancelResult, outboxId: null as string | null };
       }
     } else if (input.action === "REFUND_DONE") {
       const result = await completeRefund(tx, g.bookingId, input.refundId, input.amount, input.reference, userId);
@@ -705,8 +715,12 @@ export async function groupAction(
         refundId: input.refundId, amount: input.amount, reference: input.reference.trim().toUpperCase(),
       });
     }
-    return { success: true };
+    return { response: { success: true }, outboxId };
   });
+  if (txOutcome.outboxId) {
+    await dispatchBookingOutboxBestEffort(db, txOutcome.outboxId);
+  }
+  return txOutcome.response;
 }
 
 export async function settleGroupTransfer(
@@ -718,10 +732,11 @@ export async function settleGroupTransfer(
     where: { code },
     include: { group: { include } },
   });
-  if (!intent) return { result: "REVIEW_GROUP_CODE", bookingCode: null };
+  if (!intent) return { result: "REVIEW_GROUP_CODE", bookingCode: null, outboxId: null as string | null };
   const g = await expire(tx, intent.group);
   const bank = intent.bank as Bank;
   let result: string;
+  let outboxId: string | null = null;
   if (
     event.accountNumber !== bank.BANK_ACCOUNT_NO ||
     event.gateway.toLowerCase() !== bank.SEPAY_BANK_GATEWAY.toLowerCase() ||
@@ -764,11 +779,11 @@ export async function settleGroupTransfer(
         where: { id: intent.id },
         data: { status: "PAID" },
       });
-      await sync(tx, g.id);
+      outboxId = await sync(tx, g.id);
       result = "GROUP_PAID";
     }
   }
-  return { result, bookingCode: g.booking.code };
+  return { result, bookingCode: g.booking.code, outboxId };
 }
 
 export async function getGroupView(

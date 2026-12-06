@@ -6,7 +6,7 @@ import { Navbar } from "@/components/features/layout/Navbar";
 import { MobileTabBar } from "@/components/features/layout/MobileTabBar";
 import { Footer } from "@/components/features/layout/Footer";
 import { ChatWidget } from "@/components/chatbot/ChatWidget";
-import { Analytics } from "@vercel/analytics/next";
+import { SafeAnalytics } from "@/components/SafeAnalytics";
 import "leaflet/dist/leaflet.css";
 import "./globals.css";
 
@@ -52,7 +52,7 @@ export default function RootLayout({
           <MobileTabBar />
           <ChatWidget />
         </Providers>
-        <Analytics />
+        <SafeAnalytics />
       </body>
     </html>
   );

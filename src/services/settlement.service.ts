@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { enqueueBookingConfirmationOutbox } from "./booking-email.service";
 
 export interface SettlementMockClient {
   booking?: unknown;
@@ -233,7 +234,7 @@ export interface CompleteBookingSettlementParams {
 export async function completeBookingSettlement(
   tx: SettlementTransactionContext,
   params: CompleteBookingSettlementParams
-): Promise<void> {
+): Promise<string | null> {
   const safeTx = asSafeTx(tx);
 
   // 1. Cập nhật Booking
@@ -287,4 +288,10 @@ export async function completeBookingSettlement(
       data: { status: "CLOSED" },
     });
   }
+
+  // 6. Ghi sự kiện email xác nhận đặt sân nếu đạt đồng thời CONFIRMED + PAID
+  return enqueueBookingConfirmationOutbox(
+    tx as unknown as Record<string, unknown>,
+    params.bookingId
+  );
 }

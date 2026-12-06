@@ -130,16 +130,12 @@ export default function LoginPage() {
               <label className="block text-xs font-medium text-ink">
                 Mật khẩu
               </label>
-              <a
-                href="#"
-                onClick={(e) => {
-                  e.preventDefault();
-                  alert("Vui lòng liên hệ ban quản trị hoặc kiểm tra email nếu bạn đã liên kết email khôi phục.");
-                }}
+              <Link
+                href="/forgot-password"
                 className="text-xs text-court-600 hover:underline"
               >
                 Quên mật khẩu?
-              </a>
+              </Link>
             </div>
             <div className="mt-1 flex items-center gap-2 rounded-control border border-border bg-surface px-3 py-2.5 text-sm focus-within:border-court-500 focus-within:ring-1 focus-within:ring-court-500">
               <Lock size={16} className="text-muted" />

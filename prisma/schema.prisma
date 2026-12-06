@@ -185,6 +185,14 @@ enum SettlementStatus {
   DISPUTED
 }
 
+enum EmailOutboxStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  SKIPPED
+}
+
 // ───────────── Auth.js (Prisma adapter) ─────────────
 model Account {
   id                String  @id @default(cuid())
@@ -247,9 +255,27 @@ model User {
   notifications  Notification[]
   pushSubs       PushSubscription[]
   groupShares    GroupShare[]
-  coachProfile   CoachProfile?
-  partnerMembers PartnerMember[]
-  staffShifts    StaffShift[]
+  coachProfile          CoachProfile?
+  partnerMembers        PartnerMember[]
+  staffShifts           StaffShift[]
+  passwordResetRequests PasswordResetRequest[]
+}
+
+model PasswordResetRequest {
+  id            String    @id @default(cuid())
+  userId        String
+  email         String
+  tokenHash     String    @unique
+  passwordHash  String
+  tokenVersion  Int
+  expiresAt     DateTime
+  usedAt        DateTime?
+  invalidatedAt DateTime?
+  createdAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt, invalidatedAt, expiresAt])
 }
 
 // ───────────── Cơ sở / Sân / Giá ─────────────
@@ -445,6 +471,7 @@ model Booking {
   rescheduleHistory BookingRescheduleHistory[]
   transferHistory   BookingTransferHistory[]
   incidentRequests  BookingIncidentRequest[]
+  emailOutboxes     EmailOutbox[]
 
   @@index([userId, createdAt])
   @@index([venueId, status])
@@ -969,5 +996,35 @@ model BookingIncidentRequest {
   @@index([bookingId])
   @@index([venueId, status])
 }
+
+// ───────────── Hàng đợi Email Giao Dịch (Outbox) ─────────────
+model EmailOutbox {
+  id                   String            @id @default(cuid())
+  eventType            String
+  bookingId            String
+  recipientEmail       String
+  idempotencyKey       String            @unique
+  idempotencyStartedAt DateTime?
+  outcomeUncertain     Boolean           @default(false)
+  status               EmailOutboxStatus @default(PENDING)
+  attempts             Int               @default(0)
+  maxAttempts          Int               @default(5)
+  nextAttemptAt        DateTime?
+  lockedAt             DateTime?
+  lockedUntil          DateTime?
+  lockToken            String?
+  providerEmailId      String?
+  lastError            String?
+  sentAt               DateTime?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@unique([eventType, bookingId])
+  @@index([status, nextAttemptAt])
+  @@index([status, lockedUntil])
+}
+
 
 

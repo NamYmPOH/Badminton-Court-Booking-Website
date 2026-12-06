@@ -94,10 +94,12 @@ function setup(options = {}) {
     '../lib/db': { db },
     bcryptjs: { hash: async () => 'unit-password-hash', compare: async password => password === 'Password1' },
   }, env);
+  const authValidation = load('src/lib/auth-validation.ts', {}, env);
   const common = {
     'next/headers': headers,
     './auth-token': tokens,
     '@/lib/auth-token': tokens,
+    '@/lib/auth-validation': authValidation,
     '@/services/auth.service': service,
     './db': { db },
     '@/lib/db': { db },

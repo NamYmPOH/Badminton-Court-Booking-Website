@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BRAND } from "@/lib/config/brand";
 import { useAuth } from "@/context/AuthContext";
+import { evaluatePasswordStrength, passwordSchema } from "@/lib/auth-validation";
 import { ArrowLeft, Phone, User, Mail, Lock, Check, AlertCircle } from "lucide-react";
 import { toast } from "sonner";
 
@@ -19,11 +20,9 @@ export default function RegisterPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Đo độ mạnh mật khẩu (≥ 8 ký tự, có cả chữ và số per D-07)
-  const hasMinLen = password.length >= 8;
-  const hasLetter = /[a-zA-Z]/.test(password);
-  const hasNumber = /[0-9]/.test(password);
-  const isPasswordStrong = hasMinLen && hasLetter && hasNumber;
+  // Đo độ mạnh mật khẩu dùng chung quy tắc với backend
+  const { hasMinLen, hasLetter, hasNumber, isStrong: isPasswordStrong } =
+    evaluatePasswordStrength(password);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,8 +32,12 @@ export default function RegisterPage() {
       setErrorMsg("Mật khẩu nhập lại không khớp!");
       return;
     }
-    if (!isPasswordStrong) {
-      setErrorMsg("Mật khẩu phải từ 8 ký tự trở lên và bao gồm cả chữ và số.");
+    const passwordCheck = passwordSchema.safeParse(password);
+    if (!passwordCheck.success) {
+      setErrorMsg(
+        passwordCheck.error.issues[0]?.message ||
+          "Mật khẩu phải từ 8 ký tự trở lên và bao gồm cả chữ và số."
+      );
       return;
     }
 

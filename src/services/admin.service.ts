@@ -20,6 +20,10 @@ import {
 } from "../lib/cancellation-policy";
 import { extractGroupCode } from "../lib/group-payment";
 import { closeGroup } from "./group-payment.service";
+import {
+  dispatchBookingOutboxBestEffort,
+  enqueueBookingConfirmationOutbox,
+} from "./booking-email.service";
 
 export async function performAdminAction(
   db: PrismaClient,
@@ -27,6 +31,7 @@ export async function performAdminAction(
   input: AdminAction,
 ) {
   const result = await serializable(db, async (tx) => {
+    let outboxId: string | null = null;
     // Đọc lại quyền TRONG transaction: cookie không lưu hoặc quyết định quyền.
     const actor = await tx.user.findUnique({
       where: { id: actorId },
@@ -292,6 +297,7 @@ export async function performAdminAction(
         where: { bookingId: booking.id, status: "HELD" },
         data: { status: "CONFIRMED" },
       });
+      outboxId = await enqueueBookingConfirmationOutbox(tx, booking.id);
       await tx.sepayReceipt.update({
         where: { transactionId: receipt.transactionId },
         data: { result: "PAID_MANUAL_MATCH", bookingCode: booking.code },
@@ -631,6 +637,11 @@ export async function performAdminAction(
         );
       }
       await tx.booking.update({ where: { id: booking.id }, data: update });
+      const nextStatus = String(update.status || booking.status);
+      const nextPaymentStatus = String(update.paymentStatus || booking.paymentStatus);
+      if (nextStatus === "CONFIRMED" && nextPaymentStatus === "PAID") {
+        outboxId = await enqueueBookingConfirmationOutbox(tx, booking.id);
+      }
       details = {
         bookingCode: booking.code,
         before: {
@@ -654,9 +665,12 @@ export async function performAdminAction(
         details,
       },
     });
-    return { success: true };
+    return { payload: { success: true }, outboxId };
   });
   if (input.action === "VENUE_STATUS") await invalidatePublicVenueCache();
   if (["USER_ACCESS", "COACH_STATUS", "COACH_VENUE_STATUS"].includes(input.action)) await invalidatePublicCoachCache();
-  return result;
+  if (result.outboxId) {
+    await dispatchBookingOutboxBestEffort(db, result.outboxId);
+  }
+  return result.payload;
 }

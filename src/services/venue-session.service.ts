@@ -15,6 +15,11 @@ import {
 } from "../lib/cancellation-policy";
 import { approveCancellationInTransaction, releaseCancelledResources, completeRefund, refundLedger } from "./refund.service";
 import { recordVoucherConsumption } from "./settlement.service";
+import {
+  dispatchBookingOutboxBestEffort,
+  enqueueBookingConfirmationOutbox,
+  processPendingEmailOutbox,
+} from "./booking-email.service";
 
 export interface BookingTimeSlot {
   date: Date | string;
@@ -312,7 +317,7 @@ export async function processOverdueAndCompletions(
   autoCompletedCount: number;
   notifiedStaffCount: number;
 }> {
-  return serializable(db, async (tx) => {
+  const summary = await serializable(db, async (tx) => {
     let overdueCount = 0;
     let autoCompletedCount = 0;
     let notifiedStaffCount = 0;
@@ -498,6 +503,14 @@ export async function processOverdueAndCompletions(
       notifiedStaffCount,
     };
   });
+
+  if (db && "emailOutbox" in db && typeof db.emailOutbox?.findMany === "function") {
+    await processPendingEmailOutbox(db, { now }).catch(() => {
+      console.warn("[VENUE_SESSION_OUTBOX] Quét lại hàng đợi email nền không thành công.");
+    });
+  }
+
+  return summary;
 }
 
 export async function confirmCashPayment(
@@ -508,7 +521,7 @@ export async function confirmCashPayment(
   reason: string,
   now = new Date()
 ): Promise<{ success: boolean; paidAmount: number; remaining: number }> {
-  return serializable(db, async (tx) => {
+  const txOutcome = await serializable(db, async (tx) => {
     const booking = await tx.booking.findUnique({
       where: { id: bookingId },
       include: {
@@ -575,6 +588,11 @@ export async function confirmCashPayment(
       },
     });
 
+    const outboxId =
+      booking.status === "CONFIRMED"
+        ? await enqueueBookingConfirmationOutbox(tx, booking.id)
+        : null;
+
     await tx.adminAudit.create({
       data: {
         actorId: actor.id,
@@ -591,11 +609,18 @@ export async function confirmCashPayment(
     });
 
     return {
-      success: true,
-      paidAmount: payment.remaining,
-      remaining: 0,
+      payload: {
+        success: true,
+        paidAmount: payment.remaining,
+        remaining: 0,
+      },
+      outboxId,
     };
   });
+  if (txOutcome.outboxId) {
+    await dispatchBookingOutboxBestEffort(db, txOutcome.outboxId);
+  }
+  return txOutcome.payload;
 }
 
 export async function completeBookingSession(
