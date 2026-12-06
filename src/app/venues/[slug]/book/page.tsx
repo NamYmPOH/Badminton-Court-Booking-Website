@@ -75,6 +75,7 @@ export default function CourtBookingGridPage({ params }: BookPageProps) {
   const [pendingSwitch, setPendingSwitch] = useState<PendingSwitch>(null);
 
   const gridContainerRef = useRef<HTMLDivElement>(null);
+  const initializedScrollRef = useRef<{ grid: HTMLDivElement; date: string } | null>(null);
 
   // Tải danh mục sân và trạng thái khung giờ đã đặt / giữ chỗ từ API
   const fetchAvailability = useCallback(
@@ -198,21 +199,28 @@ export default function CourtBookingGridPage({ params }: BookPageProps) {
     );
   }, [venue]);
 
-  // Tự động cuộn lưới lịch đến khung giờ hiện tại khi người chơi xem ngày "Hôm nay"
+  // Đặt vị trí ban đầu một lần khi mở lưới hoặc đổi ngày.
   useEffect(() => {
-    if (!gridContainerRef.current || !venue || !timeSlots.length) return;
-    const isToday = selectedDate === dates[0]?.value;
-    if (isToday) {
-      const currentMin = now.getHours() * 60 + now.getMinutes();
-      const firstAvailableIndex = timeSlots.findIndex((ts) => ts.endMin > currentMin);
-      if (firstAvailableIndex > 0) {
-        const targetScroll = Math.max(0, (firstAvailableIndex - 1) * 72);
-        gridContainerRef.current.scrollTo({ left: targetScroll, behavior: "smooth" });
-      }
-    } else {
-      gridContainerRef.current.scrollTo({ left: 0, behavior: "smooth" });
+    const grid = gridContainerRef.current;
+    if (!grid || !timeSlots.length) return;
+    const initialized = initializedScrollRef.current;
+    if (initialized?.grid === grid && initialized.date === selectedDate) return;
+    initializedScrollRef.current = { grid, date: selectedDate };
+
+    grid.scrollLeft = 0;
+    if (selectedDate !== dates[0]?.value) return;
+
+    const currentMin = now.getHours() * 60 + now.getMinutes();
+    const slotIndex = timeSlots.findIndex((slot) => slot.endMin > currentMin);
+    if (slotIndex <= 1) return;
+
+    const hourHeaders = grid.querySelectorAll("thead th");
+    const firstHour = hourHeaders[1];
+    const previousHour = hourHeaders[slotIndex];
+    if (firstHour && previousHour) {
+      grid.scrollLeft = previousHour.getBoundingClientRect().left - firstHour.getBoundingClientRect().left;
     }
-  }, [selectedDate, venue, timeSlots, dates, now]);
+  }, [selectedDate, timeSlots, dates, now]);
 
   // Sắp xếp các ô đã chọn theo thứ tự thời gian tăng dần
   const sortedSlots = useMemo(
@@ -597,7 +605,7 @@ export default function CourtBookingGridPage({ params }: BookPageProps) {
         {/* Lưới lịch thi đấu Sân × Giờ */}
         <div
           ref={gridContainerRef}
-          className="mt-2 overflow-x-auto rounded-card border border-border bg-surface p-4 shadow-sm scroll-smooth"
+          className="mt-2 overflow-x-auto rounded-card border border-border bg-surface py-4 shadow-sm"
         >
           <table className="w-full border-collapse text-center">
             <thead>
