@@ -7,6 +7,24 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
 const { MOCK_VENUES } = require('../src/data/venues.data.ts');
 const { bookingDates, vietnamDate, slotPrice, parseSelection, selectionError, voucherDiscount, isPastSlot } = require('../src/lib/booking.ts');
 const venue = MOCK_VENUES[0];
+const { bookingTimeRanges, formatHour } = require('../src/lib/booking.ts');
+
+test('Lịch của tôi gộp bốn ô liên tiếp thành 17:00 – 19:00', () => {
+  const items = [1080, 1020, 1110, 1050].map(startMin => ({
+    date: '2026-12-06', courtId: '1', courtName: 'Sân 1', startMin, endMin: startMin + 30,
+  }));
+  const ranges = bookingTimeRanges(items);
+  assert.deepEqual(ranges.map(r => [formatHour(r.startMin), formatHour(r.endMin)]), [['17:00', '19:00']]);
+  assert.equal(items[1].endMin, 1050);
+});
+
+test('Lịch của tôi tách các khoảng cách giờ, khác sân hoặc khác ngày', () => {
+  const items = [
+    ['2026-12-06', '1', 1020], ['2026-12-06', '1', 1080],
+    ['2026-12-06', '2', 1110], ['2026-12-07', '2', 1140],
+  ].map(([date, courtId, startMin]) => ({ date, courtId, courtName: courtId, startMin, endMin: startMin + 30 }));
+  assert.deepEqual(bookingTimeRanges(items), items);
+});
 const now = new Date('2026-10-06T00:00:00+07:00');
 const slot = (start = 1020, courtId = 'court-1-1') => ({ courtId, startMin: start, endMin: start + 30, price: 1, courtName: 'forged' });
 const params = (slots = [slot(), slot(1050)], date = '2026-10-06') => new URLSearchParams({ venueId: venue.id, date, slots: JSON.stringify(slots), total: '1', venueName: 'forged' });
