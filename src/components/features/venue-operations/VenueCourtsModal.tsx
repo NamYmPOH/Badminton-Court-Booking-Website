@@ -298,7 +298,12 @@ export default function VenueCourtsModal({
   }
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Dialog.Root
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" />
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-full max-w-3xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
@@ -314,6 +319,7 @@ export default function VenueCourtsModal({
             </div>
             <Dialog.Close
               disabled={busy}
+              aria-label="Đóng"
               className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800"
             >
               <X size={20} />
@@ -687,8 +693,9 @@ export default function VenueCourtsModal({
           <div className="mt-6 flex justify-end border-t pt-4 dark:border-zinc-800">
             <button
               type="button"
+              disabled={busy}
               onClick={onClose}
-              className="rounded-lg border border-zinc-200 px-4 py-2 text-xs font-medium hover:bg-zinc-50 dark:border-zinc-700"
+              className="rounded-lg border border-zinc-200 px-4 py-2 text-xs font-medium hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700"
             >
               Đóng
             </button>

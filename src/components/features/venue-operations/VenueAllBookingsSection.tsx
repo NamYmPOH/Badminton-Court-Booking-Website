@@ -35,6 +35,7 @@ export interface BookingOrderItem {
   source?: string;
   cancelRequestedAt?: string | null;
   cancelApprovedAt?: string | null;
+  group?: { inviteToken?: string } | null;
   refundAvailable: number;
   refundPending: number;
   refundNeedsReview: boolean;
@@ -191,6 +192,18 @@ export default function VenueAllBookingsSection({
                   .map((i) => `${formatHour(i.startMin)} - ${formatHour(i.endMin)} (${i.date ? i.date.slice(0, 10) : ""})`)
                   .join(" · ");
                 const isPaid = b.isFullyPaid && b.remaining <= 0 && b.status !== "CANCELLED";
+                const canCollectCash =
+                  ["CONFIRMED", "CHECKED_IN"].includes(b.status) &&
+                  !b.cancelApprovedAt &&
+                  !b.group &&
+                  b.remaining > 0;
+                const canCheckIn =
+                  b.status === "CONFIRMED" &&
+                  (b.remaining === 0 || b.isFullyPaid || b.hasCashPayment || b.paymentMethod === "CASH");
+                const canComplete =
+                  (b.status === "CONFIRMED" || b.status === "CHECKED_IN") &&
+                  b.isOverdue &&
+                  b.remaining === 0;
 
                 return (
                   <tr key={b.id} className="hover:bg-court-50/30 transition-colors">
@@ -273,8 +286,8 @@ export default function VenueAllBookingsSection({
                     {/* Thao tác */}
                     <td className="py-2.5 px-3 text-right">
                       <div className="flex items-center justify-end gap-1.5">
-                        {/* Thu tiền mặt nếu còn thiếu */}
-                        {b.remaining > 0 && b.status !== "CANCELLED" && (
+                        {/* Thu tiền mặt nếu đơn đang hiệu lực còn thiếu */}
+                        {canCollectCash && (
                           <button
                             type="button"
                             onClick={() => onAction(b, "CASH")}
@@ -285,8 +298,8 @@ export default function VenueAllBookingsSection({
                           </button>
                         )}
 
-                        {/* Check in nếu CONFIRMED */}
-                        {b.status === "CONFIRMED" && (
+                        {/* Check in nếu đã thanh toán đủ hoặc đơn tiền mặt */}
+                        {canCheckIn && (
                           <button
                             type="button"
                             onClick={() => onAction(b, "CHECK_IN")}
@@ -301,9 +314,20 @@ export default function VenueAllBookingsSection({
                         {(b.status === "CONFIRMED" || b.status === "CHECKED_IN") && (
                           <button
                             type="button"
+                            disabled={!canComplete}
                             onClick={() => onAction(b, "COMPLETE")}
-                            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 transition"
-                            title="Hoàn tất và bàn giao sân"
+                            className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-semibold text-white transition ${
+                              canComplete
+                                ? "bg-emerald-600 hover:bg-emerald-700"
+                                : "bg-zinc-400 cursor-not-allowed opacity-60"
+                            }`}
+                            title={
+                              !b.isOverdue
+                                ? "Chưa hết giờ thực tế của booking"
+                                : b.remaining > 0
+                                ? "Cần thu đủ tiền trước khi hoàn tất"
+                                : "Hoàn tất và bàn giao sân"
+                            }
                           >
                             Bàn giao
                           </button>

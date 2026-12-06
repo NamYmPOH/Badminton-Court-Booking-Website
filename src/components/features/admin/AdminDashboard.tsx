@@ -218,6 +218,7 @@ export default function AdminDashboard() {
   const [message, setMessage] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [action, setAction] = useState<Action | null>(null);
+  const [actionOpen, setActionOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -264,12 +265,16 @@ export default function AdminDashboard() {
   };
   const open = (next: Action) => {
     setAction(next);
+    setActionOpen(true);
     setReason("");
     setActionError("");
   };
+  const closeActionDialog = () => {
+    if (!saving) setActionOpen(false);
+  };
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!action || saving) return;
+    if (!action || !actionOpen || saving) return;
     setSaving(true);
     setActionError("");
     try {
@@ -309,7 +314,7 @@ export default function AdminDashboard() {
           // Trình duyệt không hỗ trợ hoặc chặn BroadcastChannel
         }
       }
-      setAction(null);
+      setActionOpen(false);
       setMessage(`${title}: đã lưu và ghi nhật ký.`);
       setRefresh((v) => v + 1);
     } catch (e) {
@@ -951,9 +956,9 @@ export default function AdminDashboard() {
         </>
       )}
       <Dialog.Root
-        open={!!action}
+        open={actionOpen && !!action}
         onOpenChange={(open) => {
-          if (!open && !saving) setAction(null);
+          if (!open) closeActionDialog();
         }}
       >
         <Dialog.Portal>
@@ -1090,7 +1095,7 @@ export default function AdminDashboard() {
                   type="button"
                   disabled={saving}
                   className={button}
-                  onClick={() => setAction(null)}
+                  onClick={closeActionDialog}
                 >
                   Đóng
                 </button>

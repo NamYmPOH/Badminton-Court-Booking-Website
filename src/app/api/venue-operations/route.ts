@@ -445,28 +445,42 @@ export async function GET(request: Request) {
     }
 
     // C. Danh sách toàn bộ đơn đặt sân (Paginated & Filterable)
-    const page = Math.max(1, parseInt(params.get("page") || "1", 10));
-    const pageSize = Math.min(50, Math.max(1, parseInt(params.get("pageSize") || "10", 10)));
-    const statusFilter = params.get("statusFilter") || "ALL";
-    const courtFilter = params.get("courtFilter");
-    const dateFilter = params.get("dateFilter");
+    const rawPage = params.get("allPage") ?? params.get("page") ?? "1";
+    const rawPageSize = params.get("allPageSize") ?? params.get("pageSize") ?? "10";
+    const page = Math.max(1, Number.parseInt(rawPage, 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number.parseInt(rawPageSize, 10) || 10));
+    const statusFilter = (params.get("allStatus") || params.get("statusFilter") || "ALL").trim();
+    const courtFilter = (params.get("allCourtId") || params.get("courtFilter") || "").trim();
+    const dateFilter = (params.get("allDate") || params.get("dateFilter") || "").trim();
+    const allQ = (params.get("allQ") ?? (params.has("allPage") ? "" : q)).slice(0, 80).trim();
+    const allowedAllStatuses = new Set([
+      "CONFIRMED",
+      "CHECKED_IN",
+      "COMPLETED",
+      "PENDING_PAYMENT",
+      "CANCELLED",
+      "EXPIRED",
+      "NO_SHOW",
+    ]);
 
     const allWhere: any = {
       venue: scope,
       venueId: { in: selectedVenue ? [selectedVenue.id] : [] },
-      ...(q
+      ...(allQ
         ? {
             OR: [
-              { code: { contains: q, mode: "insensitive" } },
-              { customerName: { contains: q, mode: "insensitive" } },
-              { customerPhone: { contains: q, mode: "insensitive" } },
+              { code: { contains: allQ, mode: "insensitive" } },
+              { customerName: { contains: allQ, mode: "insensitive" } },
+              { customerPhone: { contains: allQ, mode: "insensitive" } },
             ],
           }
         : {}),
       ...(statusFilter && statusFilter !== "ALL"
         ? statusFilter === "REFUND_PENDING"
           ? { paymentStatus: "REFUND_PENDING" }
-          : { status: statusFilter }
+          : allowedAllStatuses.has(statusFilter)
+          ? { status: statusFilter }
+          : {}
         : {}),
       ...(courtFilter ? { items: { some: { courtId: courtFilter } } } : {}),
       ...(dateFilter && /^\d{4}-\d{2}-\d{2}$/.test(dateFilter)

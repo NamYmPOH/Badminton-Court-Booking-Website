@@ -180,7 +180,7 @@ export default function VenueOperationsPage() {
     totalPages: 1,
   });
   const [allBookingsPage, setAllBookingsPage] = useState<number>(1);
-  const [allStatusFilter, setAllStatusFilter] = useState<string>("");
+  const [allStatusFilter, setAllStatusFilter] = useState<string>("ALL");
   const [allCourtFilter, setAllCourtFilter] = useState<string>("");
   const [allDateFilter, setAllDateFilter] = useState<string>("");
   const [allSearchInput, setAllSearchInput] = useState<string>("");
@@ -235,10 +235,23 @@ export default function VenueOperationsPage() {
     title: string;
   } | null>(null);
   const [actionReason, setActionReason] = useState("");
+  const [modalError, setModalError] = useState("");
 
   const inFlight = useRef(false);
   const requestSeqRef = useRef(0);
   const allowed = !!user && ["ADMIN", "OWNER", "STAFF"].includes(user.role);
+  const activeVenue = venues.find((v) => v.id === selectedVenueId);
+  const currentShiftMeta = shiftsByVenue[selectedVenueId];
+  const isOnShift = !!currentShiftMeta?.myShiftId;
+  const canManageSelectedVenue = Boolean(
+    user && (user.role === "ADMIN" || (user.role === "OWNER" && activeVenue && activeVenue.ownerId === user.id))
+  );
+  const isVenueStaffOnly = Boolean(
+    user && user.role !== "ADMIN" && (user.role === "STAFF" || (activeVenue && activeVenue.ownerId !== user.id))
+  );
+  const requiresShiftBeforeOp = Boolean(
+    user && user.role !== "ADMIN" && (!activeVenue || activeVenue.ownerId !== user.id)
+  );
 
   // Tải dữ liệu tổng thể từ API
   const refresh = useCallback(
@@ -256,7 +269,7 @@ export default function VenueOperationsPage() {
         const params = new URLSearchParams();
         if (currentVenueParam) params.set("venueId", currentVenueParam);
         if (filter) params.set("q", filter);
-        const effectiveTimelineDate = user?.role === "STAFF" ? getTodayVN() : timelineDate;
+        const effectiveTimelineDate = isVenueStaffOnly ? getTodayVN() : timelineDate;
         if (effectiveTimelineDate) {
           params.set("timelineDate", effectiveTimelineDate);
           params.set("scheduleDate", effectiveTimelineDate);
@@ -329,7 +342,7 @@ export default function VenueOperationsPage() {
       filter,
       selectedVenueId,
       timelineDate,
-      user?.role,
+      isVenueStaffOnly,
       allBookingsPage,
       allStatusFilter,
       allCourtFilter,
@@ -351,7 +364,7 @@ export default function VenueOperationsPage() {
 
   // Tải danh sách nhân viên cơ sở (chuẩn hóa contract và xử lý an toàn)
   const refreshStaff = useCallback(async () => {
-    if (!selectedVenueId || user?.role === "STAFF") return;
+    if (!selectedVenueId || !canManageSelectedVenue) return;
     setStaffLoading(true);
     setStaffError("");
     try {
@@ -377,7 +390,7 @@ export default function VenueOperationsPage() {
     } finally {
       setStaffLoading(false);
     }
-  }, [selectedVenueId, user?.role]);
+  }, [selectedVenueId, canManageSelectedVenue]);
 
   // Polling chu kỳ 15 giây
   useEffect(() => {
@@ -397,10 +410,18 @@ export default function VenueOperationsPage() {
   }, [allowed, refresh]);
 
   useEffect(() => {
-    if (showStaffTab && selectedVenueId) {
+    if (showStaffTab && selectedVenueId && canManageSelectedVenue) {
       void refreshStaff();
     }
-  }, [showStaffTab, selectedVenueId, refreshStaff]);
+  }, [showStaffTab, selectedVenueId, canManageSelectedVenue, refreshStaff]);
+
+  useEffect(() => {
+    if (!canManageSelectedVenue) {
+      setShowStaffTab(false);
+      setShowCourtsModal(false);
+      setActiveTab((prev) => (prev === "VENUE_INFO" ? "OPERATIONS" : prev));
+    }
+  }, [canManageSelectedVenue]);
 
   // Bắt đầu / Kết thúc ca trực
   async function toggleShift(actionType: "START_SHIFT" | "END_SHIFT") {
@@ -436,6 +457,7 @@ export default function VenueOperationsPage() {
     setBusy(true);
     setNotice("");
     setError("");
+    setModalError("");
 
     try {
       const res = await fetch("/api/venue-operations", {
@@ -448,13 +470,16 @@ export default function VenueOperationsPage() {
           reason: cashNote.trim() || "Xác nhận đã nhận đủ tiền mặt tại quầy",
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || "Không thể xác nhận tiền mặt.");
       setNotice(`Đã thu ${formatVND(cashModal.remaining)} tiền mặt cho đơn ${cashModal.orderCode}.`);
       setCashModal(null);
+      setModalError("");
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Lỗi xác nhận tiền mặt.");
+      const msg = err instanceof Error ? err.message : "Lỗi xác nhận tiền mặt.";
+      setModalError(msg);
+      setError(msg);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -465,10 +490,18 @@ export default function VenueOperationsPage() {
   async function submitAction(e: React.FormEvent) {
     e.preventDefault();
     if (!actionModal || inFlight.current) return;
+
+    const trimmedReason = actionReason.trim();
+    if (trimmedReason.length < 5) {
+      setModalError("Vui lòng nhập ghi chú thao tác ít nhất 5 ký tự.");
+      return;
+    }
+
     inFlight.current = true;
     setBusy(true);
     setNotice("");
     setError("");
+    setModalError("");
 
     try {
       const res = await fetch("/api/venue-operations", {
@@ -477,17 +510,20 @@ export default function VenueOperationsPage() {
         body: JSON.stringify({
           action: actionModal.action,
           id: actionModal.id,
-          reason: actionReason.trim() || "Nhân viên xác nhận hoàn tất và bàn giao sân",
+          reason: trimmedReason,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || "Thao tác thất bại.");
       setNotice("Đã cập nhật trạng thái đơn thành công!");
       setActionModal(null);
       setActionReason("");
+      setModalError("");
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Có lỗi xảy ra khi cập nhật.");
+      const msg = err instanceof Error ? err.message : "Có lỗi xảy ra khi cập nhật.";
+      setModalError(msg);
+      setError(msg);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -560,7 +596,7 @@ export default function VenueOperationsPage() {
     startMin: number,
     endMin: number
   ) => {
-    if (user?.role === "STAFF" && !isOnShift) {
+    if (requiresShiftBeforeOp && !isOnShift) {
       setError("Bạn cần bấm 'Bắt đầu ca trực' trước khi tạo đơn tại quầy cho khách.");
       return;
     }
@@ -584,6 +620,36 @@ export default function VenueOperationsPage() {
     }
   };
 
+  const ensureActiveShiftForOp = () => {
+    if (requiresShiftBeforeOp && !isOnShift) {
+      setError("Bạn cần bấm 'Bắt đầu ca trực' trước khi thực hiện thao tác tại sân.");
+      if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      return false;
+    }
+    return true;
+  };
+
+  const openActionModal = (next: { id: string; action: string; title: string }, requireShift = false) => {
+    if (requireShift && !ensureActiveShiftForOp()) return;
+    setModalError("");
+    setActionReason("");
+    setActionModal(next);
+  };
+
+  const openCashModal = (next: {
+    orderId: string;
+    orderCode: string;
+    courtName: string;
+    remaining: number;
+  }) => {
+    if (!ensureActiveShiftForOp()) return;
+    setModalError("");
+    setCashNote("Đã nhận đủ tiền mặt trực tiếp tại quầy");
+    setCashModal(next);
+  };
+
   // Xử lý action từ danh sách toàn bộ đơn
   const handleActionFromAllBookings = (
     booking: BookingOrderItem,
@@ -599,7 +665,7 @@ export default function VenueOperationsPage() {
     }
 
     if (actionType === "CASH") {
-      setCashModal({
+      openCashModal({
         orderId: booking.id,
         orderCode: booking.code,
         courtName: booking.items.map((i) => i.court.name).join(", "),
@@ -609,25 +675,31 @@ export default function VenueOperationsPage() {
     }
 
     if (actionType === "CHECK_IN") {
-      setActionModal({
-        id: booking.id,
-        action: "CHECK_IN",
-        title: `Xác nhận nhận sân cho đơn ${booking.code}`,
-      });
+      openActionModal(
+        {
+          id: booking.id,
+          action: "CHECK_IN",
+          title: `Xác nhận nhận sân cho đơn ${booking.code}`,
+        },
+        true
+      );
       return;
     }
 
     if (actionType === "COMPLETE") {
-      setActionModal({
-        id: booking.id,
-        action: "COMPLETE",
-        title: `Xác nhận hoàn tất và bàn giao sân cho đơn ${booking.code}`,
-      });
+      openActionModal(
+        {
+          id: booking.id,
+          action: "COMPLETE",
+          title: `Xác nhận hoàn tất và bàn giao sân cho đơn ${booking.code}`,
+        },
+        true
+      );
       return;
     }
 
     if (actionType === "CANCEL") {
-      setActionModal({
+      openActionModal({
         id: booking.id,
         action: "CANCEL",
         title: `Hủy đơn ${booking.code}`,
@@ -677,8 +749,6 @@ export default function VenueOperationsPage() {
     );
   }
 
-  const currentShiftMeta = shiftsByVenue[selectedVenueId];
-  const isOnShift = !!currentShiftMeta?.myShiftId;
   const venueCourts = courtsByVenue[selectedVenueId] || [];
 
   // Danh sách các sân con dạng id, name phục vụ bộ lọc
@@ -706,7 +776,7 @@ export default function VenueOperationsPage() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold text-ink">Quản lý & Bàn giao sân</h1>
-            {user?.role === "STAFF" && (
+            {isVenueStaffOnly && (
               <span className="rounded bg-court-100 px-2 py-0.5 text-xs font-semibold text-court-700 dark:bg-court-950 dark:text-court-300">
                 Lễ tân
               </span>
@@ -793,7 +863,7 @@ export default function VenueOperationsPage() {
           <button
             type="button"
             onClick={() => {
-              if (user.role === "STAFF" && !isOnShift) {
+              if (requiresShiftBeforeOp && !isOnShift) {
                 setError("Bạn cần bấm 'Bắt đầu ca trực' trước khi tạo đơn tại quầy cho khách.");
                 return;
               }
@@ -823,7 +893,7 @@ export default function VenueOperationsPage() {
             </button>
           )}
 
-          {["ADMIN", "OWNER"].includes(user.role) && (
+          {canManageSelectedVenue && (
             <>
               <button
                 type="button"
@@ -844,7 +914,7 @@ export default function VenueOperationsPage() {
       </div>
 
       {/* Khu Vực Quản Lý Nhân Viên Dành Riêng Cho Chủ Sân */}
-      {showStaffTab && ["ADMIN", "OWNER"].includes(user.role) && (
+      {showStaffTab && canManageSelectedVenue && (
         <section className="space-y-4 rounded-card border border-court-500/30 bg-surface p-5 shadow-sm">
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-base font-bold text-ink">
@@ -1052,7 +1122,7 @@ export default function VenueOperationsPage() {
           </span>
         </button>
 
-        {user?.role !== "STAFF" && (
+        {canManageSelectedVenue && (
           <button
             type="button"
             onClick={() => setActiveTab("VENUE_INFO")}
@@ -1115,7 +1185,10 @@ export default function VenueOperationsPage() {
             <div className="grid gap-4 md:grid-cols-2">
               {orders.map((order) => {
                 const courtNames = order.items.map((i) => i.court.name).join(", ");
-                const canComplete = order.isOverdue && order.remaining === 0;
+                const canComplete =
+                  ["CONFIRMED", "CHECKED_IN"].includes(order.status) &&
+                  order.isOverdue &&
+                  order.remaining === 0;
 
                 return (
                   <article
@@ -1197,7 +1270,7 @@ export default function VenueOperationsPage() {
                           type="button"
                           disabled={busy}
                           onClick={() =>
-                            setActionModal({
+                            openActionModal({
                               id: order.id,
                               action: "CONFIRM",
                               title: `Duyệt xác nhận đơn ${order.code}`,
@@ -1209,13 +1282,16 @@ export default function VenueOperationsPage() {
                         </button>
                       )}
 
-                      {/* Bước 1: Thu tiền mặt nếu còn thiếu */}
-                      {order.remaining > 0 && order.status !== "CANCELLED" && (
+                      {/* Bước 1: Thu tiền mặt cho đơn đang hiệu lực còn thiếu tiền */}
+                      {["CONFIRMED", "CHECKED_IN"].includes(order.status) &&
+                        !order.cancelApprovedAt &&
+                        !order.group &&
+                        order.remaining > 0 && (
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() =>
-                            setCashModal({
+                            openCashModal({
                               orderId: order.id,
                               orderCode: order.code,
                               courtName: courtNames,
@@ -1235,11 +1311,14 @@ export default function VenueOperationsPage() {
                             type="button"
                             disabled={busy}
                             onClick={() =>
-                              setActionModal({
-                                id: order.id,
-                                action: "CHECK_IN",
-                                title: `Xác nhận nhận sân cho đơn ${order.code}`,
-                              })
+                              openActionModal(
+                                {
+                                  id: order.id,
+                                  action: "CHECK_IN",
+                                  title: `Xác nhận nhận sân cho đơn ${order.code}`,
+                                },
+                                true
+                              )
                             }
                             className="rounded-control bg-court-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-court-700"
                           >
@@ -1252,11 +1331,14 @@ export default function VenueOperationsPage() {
                         type="button"
                         disabled={busy || !canComplete}
                         onClick={() =>
-                          setActionModal({
-                            id: order.id,
-                            action: "COMPLETE",
-                            title: `Xác nhận hoàn tất và bàn giao sân cho đơn ${order.code}`,
-                          })
+                          openActionModal(
+                            {
+                              id: order.id,
+                              action: "COMPLETE",
+                              title: `Xác nhận hoàn tất và bàn giao sân cho đơn ${order.code}`,
+                            },
+                            true
+                          )
                         }
                         className={`rounded-control px-3.5 py-1.5 text-xs font-bold text-white transition-all ${
                           canComplete
@@ -1264,7 +1346,9 @@ export default function VenueOperationsPage() {
                             : "bg-zinc-400 cursor-not-allowed opacity-60"
                         }`}
                         title={
-                          !order.isOverdue
+                          !["CONFIRMED", "CHECKED_IN"].includes(order.status)
+                            ? "Đơn không còn ở trạng thái đang hoạt động"
+                            : !order.isOverdue
                             ? "Chưa hết giờ thực tế của booking"
                             : order.remaining > 0
                             ? "Cần thu đủ tiền trước khi hoàn tất"
@@ -1321,7 +1405,7 @@ export default function VenueOperationsPage() {
                         ["PENDING_PAYMENT", "CONFIRMED", "CANCELLED"].includes(order.status) &&
                         !order.refundNeedsReview &&
                         !order.cancelApprovedAt &&
-                        ["ADMIN", "OWNER"].includes(user.role) && (
+                        canManageSelectedVenue && (
                           <button
                             type="button"
                             disabled={busy}
@@ -1332,7 +1416,7 @@ export default function VenueOperationsPage() {
                           </button>
                         )}
 
-                      {order.cancelRequestedAt && !order.cancelApprovedAt && user.role === "STAFF" && (
+                      {order.cancelRequestedAt && !order.cancelApprovedAt && isVenueStaffOnly && (
                         <span className="rounded bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
                           Chờ chủ sân duyệt hủy
                         </span>
@@ -1344,27 +1428,27 @@ export default function VenueOperationsPage() {
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => {
-                              if (["ADMIN", "OWNER"].includes(user.role)) {
-                                setRefundModal({ booking: order, mode: "APPROVE" });
-                              } else {
-                                setActionModal({
-                                  id: order.id,
-                                  action: "CANCEL_REQUEST",
-                                  title: `Gửi yêu cầu hủy đơn đã thanh toán ${order.code}`,
-                                });
-                              }
-                            }}
+                              onClick={() => {
+                                if (canManageSelectedVenue) {
+                                  setRefundModal({ booking: order, mode: "APPROVE" });
+                                } else {
+                                  openActionModal({
+                                    id: order.id,
+                                    action: "CANCEL_REQUEST",
+                                    title: `Gửi yêu cầu hủy đơn đã thanh toán ${order.code}`,
+                                  });
+                                }
+                              }}
                             className="rounded-control border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50"
                           >
-                            {["ADMIN", "OWNER"].includes(user.role) ? "Hủy & Duyệt hoàn tiền" : "Yêu cầu hủy"}
+                            {canManageSelectedVenue ? "Hủy & Duyệt hoàn tiền" : "Yêu cầu hủy"}
                           </button>
                         ) : (
                           <button
                             type="button"
                             disabled={busy}
                             onClick={() =>
-                              setActionModal({
+                              openActionModal({
                                 id: order.id,
                                 action: "CANCEL",
                                 title: `Hủy đơn chưa thanh toán ${order.code}`,
@@ -1398,7 +1482,7 @@ export default function VenueOperationsPage() {
           onCreateBookingAtSlot={handleCreateBookingFromTimeline}
           loading={timelineLoading}
           onRefresh={() => void refresh()}
-          isStaff={user?.role === "STAFF"}
+          isStaff={isVenueStaffOnly}
         />
       )}
 
@@ -1443,7 +1527,7 @@ export default function VenueOperationsPage() {
       )}
 
       {/* TAB 4: THÔNG TIN & TIỆN ÍCH CƠ SỞ (ADMIN & OWNER) */}
-      {activeTab === "VENUE_INFO" && user?.role !== "STAFF" && (
+      {activeTab === "VENUE_INFO" && canManageSelectedVenue && (
         <VenueInfoManageTab
           venueId={selectedVenueId}
           venueName={selectedVenueMeta?.name || ""}
@@ -1474,11 +1558,23 @@ export default function VenueOperationsPage() {
                 />
               </label>
 
+              {modalError && (
+                <p
+                  role="alert"
+                  className="rounded-control bg-rose-50 p-2.5 text-xs font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+                >
+                  {modalError}
+                </p>
+              )}
+
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setCashModal(null)}
+                  onClick={() => {
+                    setCashModal(null);
+                    setModalError("");
+                  }}
                   className="rounded-control border border-border px-4 py-2 text-xs font-semibold text-muted hover:bg-court-50"
                 >
                   Hủy
@@ -1515,24 +1611,40 @@ export default function VenueOperationsPage() {
                   minLength={5}
                   maxLength={500}
                   value={actionReason}
-                  onChange={(e) => setActionReason(e.target.value)}
+                  onChange={(e) => {
+                    setActionReason(e.target.value);
+                    if (modalError) setModalError("");
+                  }}
                   placeholder="Ghi rõ lý do hoặc biên bản bàn giao (tối thiểu 5 ký tự)..."
                   className="mt-1 w-full rounded-control border border-border bg-surface p-2.5 text-xs text-ink focus:border-court-500 focus:outline-none"
                 />
               </label>
 
+              {modalError && (
+                <p
+                  role="alert"
+                  className="rounded-control bg-rose-50 p-2.5 text-xs font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+                >
+                  {modalError}
+                </p>
+              )}
+
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setActionModal(null)}
+                  onClick={() => {
+                    setActionModal(null);
+                    setActionReason("");
+                    setModalError("");
+                  }}
                   className="rounded-control border border-border px-4 py-2 text-xs font-semibold text-muted hover:bg-court-50"
                 >
                   Đóng
                 </button>
                 <button
                   type="submit"
-                  disabled={busy}
+                  disabled={busy || actionReason.trim().length < 5}
                   className="rounded-control bg-court-600 px-4 py-2 text-xs font-bold text-white hover:bg-court-700 disabled:opacity-50"
                 >
                   {busy ? "Đang lưu..." : "Xác nhận thực hiện"}

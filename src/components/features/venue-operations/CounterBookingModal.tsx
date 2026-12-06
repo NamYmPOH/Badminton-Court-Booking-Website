@@ -118,11 +118,15 @@ export default function CounterBookingModal({
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.message || "Tạo đơn thất bại.");
       }
 
+      setCustomerName("");
+      setCustomerPhone("");
+      setCustomerEmail("");
+      setNote("");
       onSuccess();
       onClose();
     } catch (e) {
@@ -133,7 +137,12 @@ export default function CounterBookingModal({
   }
 
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+    <Dialog.Root
+      open={isOpen}
+      onOpenChange={(open) => {
+        if (!open && !saving) onClose();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm" />
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
@@ -148,6 +157,7 @@ export default function CounterBookingModal({
             </div>
             <Dialog.Close
               disabled={saving}
+              aria-label="Đóng"
               className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600 dark:hover:bg-zinc-800"
             >
               <X size={20} />
