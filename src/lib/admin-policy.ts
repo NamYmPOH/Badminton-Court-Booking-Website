@@ -73,7 +73,6 @@ export const adminActionSchema = z.discriminatedUnion("action", [
         "CONFIRM",
         "CHECK_IN",
         "COMPLETE",
-        "CANCEL",
         "CASH_PAID",
       ]),
     })
@@ -81,8 +80,22 @@ export const adminActionSchema = z.discriminatedUnion("action", [
   z
     .object({
       ...base,
+      action: z.literal("CANCEL"),
+      cancelOrigin: z.enum(["VENUE_FAULT", "FORCE_MAJEURE", "CUSTOMER_REQUEST"]).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
       action: z.literal("MATCH_RECEIPT"),
       bookingCode: z.string().regex(/^DATSAN\d{1,10}$/),
+    })
+    .strict(),
+  z
+    .object({
+      ...base,
+      action: z.literal("RECORD_LATE_PAYMENT_REFUND"),
+      bookingCode: z.string().regex(/^DATSAN\d{1,10}$/).optional(),
     })
     .strict(),
 ]);

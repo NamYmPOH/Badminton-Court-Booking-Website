@@ -5,6 +5,14 @@ import QRCode from "qrcode";
 import { serializable } from "../lib/transaction";
 import { canPayBooking } from "../lib/booking-payment";
 import {
+  CANCELLATION_POLICY_VERSION,
+  LEGACY_GROUP_POLICY_VERSION,
+  analyzeCancellationTime,
+  evaluateCancellationPolicy,
+  resolveEffectivePolicyContext,
+} from "../lib/cancellation-policy";
+import { requestCancellationInTransaction } from "./venue-session.service";
+import {
   createVietQrUrl,
   PaymentError,
   type SepayConfig,
@@ -237,30 +245,105 @@ export async function closeGroup(
   groupId: string,
   expired: boolean,
   reason: string,
+  options?: { cancelOrigin?: string; overrideAmount?: number },
 ) {
   const g = await tx.bookingGroup.findUniqueOrThrow({
     where: { id: groupId },
     include,
   });
   if (g.closedAt) return;
-  if (!["PENDING_PAYMENT", "CONFIRMED"].includes(g.booking.status)) {
+  const recoverableExpired = expired && g.booking.status === "EXPIRED";
+  if (
+    !recoverableExpired &&
+    !["PENDING_PAYMENT", "CONFIRMED"].includes(g.booking.status)
+  ) {
     throw new PaymentError(409, "Đơn không còn cho phép hủy hoặc hoàn tiền tự động.");
   }
   const now = new Date();
   const items = g.booking.items ?? [];
-  const start = items.length > 0 ? Math.min(...items.map((i) => slotTime(i))) : now.getTime();
-  const hours = (start - now.getTime()) / 3600000;
-  const rate =
-    expired || g.booking.status === "PENDING_PAYMENT" || hours > 24
-      ? 1
-      : hours >= 12
-        ? 0.5
-        : 0;
   const before = await refundLedger(tx, g.bookingId);
-  if (before.received === 0 && ["PAID", "PARTIALLY_PAID", "REFUND_PENDING", "REFUNDED"].includes(g.booking.paymentStatus)) {
-    throw new PaymentError(409, "Thiếu chứng từ thu của nhóm. Cần đối soát trước khi hủy.");
+  if (
+    before.received === 0 &&
+    ["PAID", "PARTIALLY_PAID", "REFUND_PENDING", "REFUNDED"].includes(
+      g.booking.paymentStatus,
+    )
+  ) {
+    throw new PaymentError(
+      409,
+      "Thiếu chứng từ thu của nhóm. Cần đối soát trước khi hủy.",
+    );
   }
-  const ledger = await reserveRefund(tx, g.bookingId, Math.floor(before.available * rate), reason);
+
+  const bookingWithMeta = g.booking as typeof g.booking & {
+    policyVersion?: string | null;
+    cancelPolicyVersion?: string | null;
+    customerTier?: string | null;
+    refundTierCutoffHours?: number | null;
+  };
+  const groupWithMeta = g as typeof g & { policyVersion?: string | null };
+  const context = resolveEffectivePolicyContext(bookingWithMeta, groupWithMeta);
+  const effectiveOrigin =
+    options?.cancelOrigin ?? (expired ? "SYSTEM_EXPIRE" : "CUSTOMER_REQUEST");
+
+  let expectedAmount: number;
+  let cancelExpectedRate: number;
+  let calc: Record<string, unknown>;
+
+  if (typeof options?.overrideAmount === "number") {
+    expectedAmount = options.overrideAmount;
+    cancelExpectedRate =
+      before.courtAvailable > 0
+        ? Math.round((expectedAmount / before.courtAvailable) * 100)
+        : 100;
+    calc = {
+      policyVersion: context.policyVersion,
+      cancelOrigin: effectiveOrigin,
+      refundRate: cancelExpectedRate,
+      availableBefore: before.courtAvailable,
+      forfeitedCoachFee: before.forfeitedCoachFee,
+      expectedRefund: expectedAmount,
+      nonRefundable: Math.max(0, before.courtAvailable - expectedAmount),
+      summary: reason,
+    };
+  } else if (
+    expired ||
+    g.booking.status === "PENDING_PAYMENT" ||
+    effectiveOrigin === "VENUE_FAULT" ||
+    effectiveOrigin === "FORCE_MAJEURE"
+  ) {
+    cancelExpectedRate = 100;
+    expectedAmount = before.courtAvailable;
+    calc = {
+      policyVersion: context.policyVersion,
+      cancelOrigin: effectiveOrigin,
+      refundRate: 100,
+      availableBefore: before.courtAvailable,
+      forfeitedCoachFee: before.forfeitedCoachFee,
+      expectedRefund: expectedAmount,
+      nonRefundable: 0,
+      summary: expired
+        ? "Hết hạn giữ chỗ trước khi hoàn tất thanh toán: Hoàn 100% tiền thực thu cho người đã chuyển."
+        : effectiveOrigin === "VENUE_FAULT" || effectiveOrigin === "FORCE_MAJEURE"
+        ? "Hủy nhóm do cơ sở / bất khả kháng: Hoàn 100% tiền thực thu hợp lệ."
+        : "Nhóm hủy khi đơn chưa xác nhận: Hoàn 100% tiền thực thu hợp lệ cho người đã chuyển.",
+    };
+  } else {
+    const policy = evaluateCancellationPolicy(items, before.courtAvailable, {
+      policyVersion: context.policyVersion,
+      minTierHours: context.minTierHours,
+      customerTier: context.customerTier,
+      now,
+    });
+    cancelExpectedRate = policy.refundRate;
+    expectedAmount = policy.expectedRefundAmount;
+    calc = {
+      ...policy.calculation,
+      forfeitedCoachFee: before.forfeitedCoachFee,
+      cancelOrigin: effectiveOrigin,
+    };
+  }
+
+  const ledger = await reserveRefund(tx, g.bookingId, expectedAmount, reason);
   await tx.groupPaymentIntent.updateMany({
     where: { groupId, status: "OPEN" },
     data: { status: "CLOSED" },
@@ -275,8 +358,17 @@ export async function closeGroup(
   });
   if (tx.coachBooking) {
     await tx.coachBooking.updateMany({
-      where: { bookingItem: { bookingId: g.bookingId }, status: { in: ["HELD", "CONFIRMED"] } },
-      data: { status: "CANCELLED", cancelledAt: expired ? null : now, cancelReason: reason },
+      where: {
+        bookingItem: { bookingId: g.bookingId },
+        status: { in: ["HELD", "CONFIRMED"] },
+      },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: expired ? null : now,
+        cancelReason: reason,
+        cancelledBy: "SYSTEM",
+        expiresAt: null,
+      },
     });
   }
   if (tx.offerUsage) {
@@ -288,12 +380,23 @@ export async function closeGroup(
   await tx.booking.update({
     where: { id: g.bookingId },
     data: {
+      ...(bookingWithMeta.policyVersion ? {} : { policyVersion: context.policyVersion }),
       status: expired ? "EXPIRED" : "CANCELLED",
       expiresAt: null,
       cancelledAt: expired ? null : now,
       cancelReason: reason,
+      cancelOrigin: effectiveOrigin,
+      cancelPolicyVersion: context.policyVersion,
+      cancelExpectedRate,
+      cancelExpectedAmount: expectedAmount,
+      cancelNonRefundable: Math.max(0, before.courtAvailable - expectedAmount),
+      cancelCalculation: calc as Prisma.InputJsonObject,
       paymentStatus:
-        ledger.pending > 0 ? "REFUND_PENDING" : ledger.completed > 0 ? "REFUNDED" : g.booking.paymentStatus,
+        ledger.pending > 0
+          ? "REFUND_PENDING"
+          : ledger.completed > 0
+          ? "REFUNDED"
+          : g.booking.paymentStatus,
       refundAmountApproved: ledger.approved,
       cancelApprovedAt: now,
       refundCompletedAt: ledger.approved > 0 && ledger.pending === 0 ? now : null,
@@ -303,15 +406,19 @@ export async function closeGroup(
 }
 
 async function expire(tx: Tx, group: Group) {
+  const now = new Date();
   if (
-    group.booking.status === "PENDING_PAYMENT" &&
-    (!group.booking.expiresAt || group.booking.expiresAt <= new Date())
+    !group.closedAt &&
+    ((group.booking.status === "PENDING_PAYMENT" &&
+      (!group.booking.expiresAt || group.booking.expiresAt <= now)) ||
+      group.booking.status === "EXPIRED")
   ) {
     await closeGroup(
       tx,
       group.id,
       true,
       "Hết hạn giữ sân khi nhóm chưa hoàn tất thanh toán",
+      { cancelOrigin: "SYSTEM_EXPIRE" },
     );
     return load(tx, group.inviteToken);
   }
@@ -342,10 +449,16 @@ export async function createGroup(
         "Chỉ chia nhóm khi đơn đang giữ chỗ và chưa ghi nhận khoản thu.",
       );
     const amounts = splitAmounts(b.total, input.count, input.amounts);
+    // Chỉ đơn đã gắn bản 2026-v2 mới tạo nhóm theo chính sách mới; đơn cũ kế thừa 2026-v1-group.
+    const groupPolicyVersion =
+      (b as typeof b & { policyVersion?: string | null }).policyVersion === CANCELLATION_POLICY_VERSION
+        ? CANCELLATION_POLICY_VERSION
+        : LEGACY_GROUP_POLICY_VERSION;
     const g = await tx.bookingGroup.create({
       data: {
         bookingId: b.id,
         inviteToken: token(),
+        policyVersion: groupPolicyVersion,
         shares: {
           create: amounts.map((amount, i) => ({
             amount,
@@ -553,8 +666,8 @@ export async function groupAction(
         shareId: share.id,
       });
     } else if (input.action === "CANCEL") {
+      const actor = await activeUser(tx, userId);
       if (!leader) {
-        const actor = await activeUser(tx, userId);
         const ledger = await refundLedger(tx, g.bookingId);
         if (ledger.received > 0 && actor.role !== "ADMIN" && g.booking.venue.ownerId !== userId) {
           throw new PaymentError(403, "Nhân viên phải gửi yêu cầu hủy để chủ sân phê duyệt.");
@@ -563,13 +676,29 @@ export async function groupAction(
       if (
         g.closedAt ||
         !["PENDING_PAYMENT", "CONFIRMED"].includes(g.booking.status)
-      )
+      ) {
         throw new PaymentError(409, "Không thể hủy đơn ở trạng thái hiện tại.");
+      }
+      const now = new Date();
       const expired =
         g.booking.status === "PENDING_PAYMENT" &&
-        (!g.booking.expiresAt || g.booking.expiresAt <= new Date());
-      await closeGroup(tx, g.id, expired, input.reason);
-      await audit(tx, userId, g, input.action, input.reason, {});
+        (!g.booking.expiresAt || g.booking.expiresAt <= now);
+      if (expired) {
+        await closeGroup(tx, g.id, true, input.reason, { cancelOrigin: "SYSTEM_EXPIRE" });
+        await audit(tx, userId, g, input.action, input.reason, { expired: true });
+      } else {
+        const cancelResult = await requestCancellationInTransaction(
+          tx,
+          { id: actor.id, role: actor.role, status: actor.status, name: actor.name },
+          g.bookingId,
+          input.reason,
+          {
+            now,
+            cancelOrigin: !leader ? input.cancelOrigin : undefined,
+          },
+        );
+        return cancelResult;
+      }
     } else if (input.action === "REFUND_DONE") {
       const result = await completeRefund(tx, g.bookingId, input.refundId, input.amount, input.reference, userId);
       if (!result.duplicate) await audit(tx, userId, g, input.action, input.reason, {
@@ -667,22 +796,108 @@ export async function getGroupView(
       ? await tx.groupRefund.findMany({
           where: { payment: { bookingId: g.bookingId } },
           include: {
-            payment: { select: { txnRef: true, provider: true, amount: true } },
+            payment: {
+              select: { id: true, txnRef: true, provider: true, amount: true, rawPayload: true },
+            },
           },
         })
       : [];
-    const myPayments = new Set(
-      g.shares.filter((s) => s.userId === userId).map((s) => s.paymentId),
+
+    const shareByPaymentId = new Map<string, typeof g.shares>();
+    for (const share of g.shares) {
+      if (!share.paymentId) continue;
+      const list = shareByPaymentId.get(share.paymentId) ?? [];
+      list.push(share);
+      shareByPaymentId.set(share.paymentId, list);
+    }
+
+    const resolveActualPayerIds = (payment: (typeof refunds)[number]["payment"]): string[] => {
+      const payload = (payment.rawPayload ?? {}) as {
+        initiatedBy?: string;
+        groupIntentId?: string;
+      };
+      if (typeof payload.initiatedBy === "string" && payload.initiatedBy.length > 0) {
+        return [payload.initiatedBy];
+      }
+      const linkedShares = shareByPaymentId.get(payment.id) ?? [];
+      const paidIntent = g.intents.find(
+        (i) =>
+          i.status === "PAID" &&
+          ((payload.groupIntentId && i.id === payload.groupIntentId) ||
+            (linkedShares.length > 0 && linkedShares.some((s) => i.shareIds.includes(s.id))))
+      );
+      if (paidIntent) {
+        return [paidIntent.payerId];
+      }
+      // Fallback chỉ áp dụng cho giao dịch tiền mặt thu trực tiếp không qua intent online
+      return Array.from(
+        new Set(linkedShares.map((s) => s.userId).filter((id): id is string => Boolean(id)))
+      );
+    };
+
+    const resolvePayerLabel = (payerIds: string[], paymentId: string): string => {
+      if (payerIds.includes(userId)) return "Bạn (người thực trả)";
+      for (const pid of payerIds) {
+        const matchedShare = g.shares.find((s) => s.userId === pid);
+        if (matchedShare?.user?.name) return matchedShare.user.name;
+        if (pid === g.booking.userId) return g.booking.customerName || "Trưởng nhóm";
+      }
+      const linkedShares = shareByPaymentId.get(paymentId) ?? [];
+      if (linkedShares.length > 0) {
+        return linkedShares.map((s) => s.user?.name || s.label).join(", ");
+      }
+      return "Người đã chuyển khoản";
+    };
+
+    let financialSummary: {
+      received: number;
+      approved: number;
+      completed: number;
+      pending: number;
+      forfeitedCoachFee: number;
+      courtAvailable: number;
+      hasLatePayments: boolean;
+      lateReceived: number;
+      latePending: number;
+    } | null = null;
+    if (member) {
+      try {
+        const ledger = await refundLedger(tx, g.bookingId);
+        financialSummary = {
+          received: ledger.received,
+          approved: ledger.approved,
+          completed: ledger.completed,
+          pending: ledger.pending,
+          forfeitedCoachFee: ledger.forfeitedCoachFee,
+          courtAvailable: ledger.courtAvailable,
+          hasLatePayments: ledger.hasLatePayments,
+          lateReceived: ledger.lateReceived,
+          latePending: ledger.latePending,
+        };
+      } catch {
+        financialSummary = null;
+      }
+    }
+
+    const bookingWithMeta = g.booking as typeof g.booking & {
+      policyVersion?: string | null;
+      customerTier?: string | null;
+      refundTierCutoffHours?: number | null;
+      cancelOrigin?: string | null;
+      cancelReason?: string | null;
+      cancelRequestedAt?: Date | null;
+      cancelApprovedAt?: Date | null;
+      cancelExpectedRate?: number | null;
+      cancelExpectedAmount?: number | null;
+      cancelNonRefundable?: number | null;
+      reconciliationRequired?: boolean;
+    };
+    const policyContext = resolveEffectivePolicyContext(
+      bookingWithMeta,
+      g as typeof g & { policyVersion?: string | null }
     );
-    const myIntentIds = new Set(
-      g.intents.filter((i) => i.payerId === userId).map((i) => i.id),
-    );
-    const paidForIds = new Set(
-      g.intents.filter((i) => myIntentIds.has(i.id)).flatMap((i) => i.shareIds),
-    );
-    g.shares
-      .filter((s) => paidForIds.has(s.id))
-      .forEach((s) => myPayments.add(s.paymentId));
+    const timeInfo = analyzeCancellationTime(g.booking.items);
+
     const canTicket =
       !!own &&
       !g.closedAt &&
@@ -693,9 +908,23 @@ export async function getGroupView(
       viewerId: userId,
       code: member ? g.booking.code : null,
       venueName: g.booking.venue.name,
+      cancelBeforeHours: g.booking.venue.cancelBeforeHours ?? 6,
+      policyVersion: policyContext.policyVersion,
+      customerTier: policyContext.customerTier,
+      refundTierCutoffHours: policyContext.minTierHours,
+      hoursRemaining: timeInfo ? Math.round(timeInfo.diffHours * 10) / 10 : null,
       status: g.booking.status,
       paymentStatus: g.booking.paymentStatus,
       expiresAt: g.booking.expiresAt?.toISOString() || null,
+      cancelOrigin: bookingWithMeta.cancelOrigin ?? null,
+      cancelReason: member ? bookingWithMeta.cancelReason ?? null : null,
+      cancelRequestedAt: bookingWithMeta.cancelRequestedAt?.toISOString() ?? null,
+      cancelApprovedAt: bookingWithMeta.cancelApprovedAt?.toISOString() ?? null,
+      cancelExpectedRate: bookingWithMeta.cancelExpectedRate ?? null,
+      cancelExpectedAmount: bookingWithMeta.cancelExpectedAmount ?? null,
+      cancelNonRefundable: bookingWithMeta.cancelNonRefundable ?? null,
+      reconciliationRequired: bookingWithMeta.reconciliationRequired ?? false,
+      financialSummary,
       ...totals,
       received: member ? totals.received : 0,
       remaining: member ? totals.remaining : totals.total,
@@ -764,15 +993,26 @@ export async function getGroupView(
         : [],
       ticket: canTicket ? ticketValue(own!) : null,
       refunds: refunds
-        .filter((r) => privileged || myPayments.has(r.paymentId))
-        .map((r) => ({
+        .map((r) => {
+          const payerIds = resolveActualPayerIds(r.payment);
+          const isMine = payerIds.includes(userId);
+          return {
+            refund: r,
+            isMine,
+            payerLabel: resolvePayerLabel(payerIds, r.payment.id),
+          };
+        })
+        .filter((entry) => privileged || entry.isMine)
+        .map(({ refund: r, isMine, payerLabel }) => ({
           id: r.id,
           amount: r.amount,
           completedAmount: r.completedAmount,
           remaining: r.amount - r.completedAmount,
           status: r.status,
           reference: r.reference,
-          txnRef: privileged ? r.payment.txnRef : undefined,
+          txnRef: isOperator ? r.payment.txnRef : undefined,
+          isMine,
+          payerLabel: privileged ? payerLabel : undefined,
         })),
     };
   });
@@ -785,10 +1025,14 @@ export async function getGroupView(
 }
 
 export async function expireGroups(db: PrismaClient) {
+  const now = new Date();
   const groups = await db.bookingGroup.findMany({
     where: {
       closedAt: null,
-      booking: { status: "PENDING_PAYMENT", expiresAt: { lte: new Date() } },
+      OR: [
+        { booking: { status: "PENDING_PAYMENT", expiresAt: { lte: now } } },
+        { booking: { status: "EXPIRED" } },
+      ],
     },
     select: { id: true },
     take: 100,

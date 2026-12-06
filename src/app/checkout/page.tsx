@@ -723,7 +723,8 @@ function CheckoutContent() {
             </div>
             <p>• Suất đặt được giữ tối đa <strong>5 phút</strong> để bạn hoàn tất bước thanh toán.</p>
             <p>• Hỗ trợ thanh toán qua mã QR ngân hàng hoặc tiền mặt tại sân (nếu cơ sở cho phép).</p>
-            <p>• Nếu HLV có việc đột xuất, bạn sẽ được hoàn 100% phí HLV và lịch sân vẫn được giữ nguyên.</p>
+            <p>• Nếu HLV chủ động hủy trước giờ dạy, hệ thống bỏ 100% phí HLV khỏi đơn (phần tiền vượt tổng mới chuyển chờ hoàn theo chứng từ thu) và lịch sân vẫn giữ nguyên.</p>
+            <p>• Với đơn đã xác nhận và thanh toán đủ, bạn có thể tự hủy riêng HLV (mốc 24/6 giờ) mà vẫn giữ nguyên sân.</p>
           </div>
         </div>
       </div>

@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { requirePaymentUser } from "@/lib/payment-session";
 import { operatorVenueScope } from "@/lib/venue-operations";
 import { assertSameOrigin } from "@/lib/admin-policy";
+import { isLateReceiptTxnRef } from "@/services/refund.service";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
 import { performAdminAction } from "@/services/admin.service";
 import {
@@ -42,6 +43,7 @@ const venueOpActionSchema = z.discriminatedUnion("action", [
     action: z.enum(["CONFIRM", "CHECK_IN", "CANCEL"]),
     id: z.string().min(1),
     reason: z.string().trim().min(5, "Ghi lý do ít nhất 5 ký tự.").max(500),
+    cancelOrigin: z.enum(["CUSTOMER_REQUEST", "VENUE_FAULT", "FORCE_MAJEURE"]).optional(),
   }),
   z.object({
     action: z.literal("START_SHIFT"),
@@ -71,12 +73,14 @@ const venueOpActionSchema = z.discriminatedUnion("action", [
     action: z.literal("CANCEL_REQUEST"),
     id: z.string().min(1),
     reason: z.string().trim().min(5, "Ghi lý do ít nhất 5 ký tự.").max(500),
+    cancelOrigin: z.enum(["CUSTOMER_REQUEST", "VENUE_FAULT", "FORCE_MAJEURE"]).optional(),
   }),
   z.object({
     action: z.literal("APPROVE_CANCEL"),
     id: z.string().min(1),
     refundAmount: z.number().int().nonnegative(),
     reason: z.string().trim().min(5, "Ghi lý do ít nhất 5 ký tự.").max(500),
+    cancelOrigin: z.enum(["CUSTOMER_REQUEST", "VENUE_FAULT", "FORCE_MAJEURE"]).optional(),
   }),
   z.object({
     action: z.literal("RECORD_REFUND"),
@@ -128,9 +132,18 @@ function formatBookingForOperation(b: any, now: Date) {
             remaining: p.groupRefund.amount - p.groupRefund.completedAmount,
             txnRef: p.txnRef,
             provider: p.provider,
+            isLatePayment: isLateReceiptTxnRef(String(p.txnRef || "")),
+            payerHint: isLateReceiptTxnRef(String(p.txnRef || ""))
+              ? "Giao dịch chuyển muộn — cần đối chiếu sao kê người chuyển thực tế trước khi chi hoàn"
+              : null,
           },
         ]
       : []
+  );
+  const forfeitedCoachFee = (b.items || []).reduce(
+    (sum: number, item: any) =>
+      sum + (item.coachBooking?.status === "CANCELLED" ? Number(item.coachBooking.forfeitedFee || 0) : 0),
+    0
   );
   const refundApproved = refunds.reduce((sum: number, r: any) => sum + r.amount, 0);
   const refundNeedsReview =
@@ -138,6 +151,8 @@ function formatBookingForOperation(b: any, now: Date) {
     (b.payments || []).some((p: any) => p.groupRefund?.status === "REVIEW_REQUIRED") ||
     refundApproved > received ||
     refunds.some((r: any) => r.remaining < 0);
+  const totalAvailable = refundNeedsReview ? 0 : Math.max(0, received - refundApproved);
+  const courtAvailable = Math.max(0, totalAvailable - forfeitedCoachFee);
   const paymentDetails = calculateBookingPaymentDetails(b);
   const endTimestamp = getBookingEndTimestamp(b.items || []);
   const isOverdue = endTimestamp > 0 && now.getTime() >= endTimestamp;
@@ -169,8 +184,21 @@ function formatBookingForOperation(b: any, now: Date) {
         ? b.cancelApprovedAt.toISOString()
         : String(b.cancelApprovedAt)
       : null,
+    cancelOrigin: b.cancelOrigin ?? null,
+    cancelReason: b.cancelReason ?? null,
+    cancelExpectedRate: b.cancelExpectedRate ?? null,
+    cancelExpectedAmount: b.cancelExpectedAmount ?? null,
+    cancelNonRefundable: b.cancelNonRefundable ?? null,
+    cancelPolicyVersion: b.cancelPolicyVersion ?? null,
+    policyVersion: b.policyVersion ?? null,
+    customerTier: b.customerTier ?? null,
+    refundTierCutoffHours: b.refundTierCutoffHours ?? null,
+    reconciliationRequired: Boolean(b.reconciliationRequired),
+    reconciliationNote: b.reconciliationNote ?? null,
+    forfeitedCoachFee,
+    totalAvailable,
     refundAmountApproved: b.refundAmountApproved,
-    refundAvailable: refundNeedsReview ? 0 : Math.max(0, received - refundApproved),
+    refundAvailable: courtAvailable,
     refundPending: refundNeedsReview ? 0 : refunds.reduce((sum: number, r: any) => sum + r.remaining, 0),
     refundNeedsReview,
     refunds: refundNeedsReview ? [] : refunds,
@@ -276,6 +304,7 @@ export async function GET(request: Request) {
           { status: { in: ["CONFIRMED", "CHECKED_IN"] } },
           { status: "PENDING_PAYMENT", expiresAt: { gt: now } },
           { cancelRequestedAt: { not: null } },
+          { reconciliationRequired: true },
           { paymentStatus: "REFUND_PENDING" },
           { payments: { some: { groupRefund: { is: { status: { in: ["PENDING", "REVIEW_REQUIRED"] } } } } } },
         ],
@@ -284,7 +313,13 @@ export async function GET(request: Request) {
       orderBy: { createdAt: "desc" },
       include: {
         items: {
-          select: { date: true, startMin: true, endMin: true, court: { select: { id: true, name: true } } },
+          select: {
+            date: true,
+            startMin: true,
+            endMin: true,
+            court: { select: { id: true, name: true } },
+            coachBooking: { select: { id: true, status: true, fee: true, forfeitedFee: true, cancelledBy: true, refundAmount: true } },
+          },
         },
         venue: { select: { id: true, name: true, paymentMode: true, address: true, phone: true } },
         payments: {
@@ -441,7 +476,13 @@ export async function GET(request: Request) {
 
     const includeOptions = {
       items: {
-        select: { date: true, startMin: true, endMin: true, court: { select: { id: true, name: true } } },
+        select: {
+          date: true,
+          startMin: true,
+          endMin: true,
+          court: { select: { id: true, name: true } },
+          coachBooking: { select: { id: true, status: true, fee: true, forfeitedFee: true, cancelledBy: true, refundAmount: true } },
+        },
       },
       venue: { select: { id: true, name: true, paymentMode: true, address: true, phone: true } },
       payments: {
@@ -576,7 +617,17 @@ export async function POST(request: Request) {
     // 6. Thao tác phê duyệt hủy và hoàn tiền
     if (data.action === "APPROVE_CANCEL") {
       return NextResponse.json(
-        await approveBookingCancellation(db, actor, data.id, data.refundAmount, data.reason)
+        await approveBookingCancellation(
+          db,
+          actor,
+          data.id,
+          data.refundAmount,
+          data.reason,
+          false,
+          undefined,
+          new Date(),
+          data.cancelOrigin ? { cancelOrigin: data.cancelOrigin } : undefined
+        )
       );
     }
 
@@ -589,11 +640,22 @@ export async function POST(request: Request) {
 
     // 8. Các thao tác khác: CONFIRM, CHECK_IN, CANCEL
     return NextResponse.json(
-      await performAdminAction(db, actor.id, {
-        action: data.action,
-        id: data.id,
-        reason: data.reason,
-      })
+      await performAdminAction(
+        db,
+        actor.id,
+        data.action === "CANCEL"
+          ? {
+              action: "CANCEL",
+              id: data.id,
+              reason: data.reason,
+              cancelOrigin: data.cancelOrigin,
+            }
+          : {
+              action: data.action,
+              id: data.id,
+              reason: data.reason,
+            }
+      )
     );
   } catch (error) {
     return paymentErrorResponse(error);

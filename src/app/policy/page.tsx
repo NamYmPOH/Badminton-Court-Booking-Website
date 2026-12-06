@@ -50,36 +50,49 @@ export default function PolicyPage() {
           </div>
         </section>
 
-        {/* Phần 2: Điều kiện Hủy lịch */}
+        {/* Phần 2: Điều kiện Hủy lịch & Bảng tỷ lệ hoàn */}
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <AlertCircle className="h-5 w-5 text-court-600" />
-            2. Quy định & Điều kiện Hủy đặt sân
+            2. Quy định Tự hủy Online, Tỷ lệ Hoàn tiền & Hủy HLV
           </h2>
           <div className="space-y-3 text-xs text-muted leading-relaxed">
             <p>
-              Quy định hủy đơn được thiết lập linh hoạt theo từng cơ sở sân đối tác nhằm bảo đảm kế hoạch vận hành của sân:
+              Hệ thống tách biệt rõ <strong>thời hạn được phép tự hủy online</strong> (do từng cơ sở cấu hình) và <strong>tỷ lệ hoàn tiền</strong> tính theo thời điểm yêu cầu hợp lệ trên máy chủ:
             </p>
             <div className="grid gap-4 sm:grid-cols-2 pt-1">
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
-                <h3 className="font-bold text-emerald-900 text-xs mb-1.5 flex items-center gap-1.5">
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-1.5">
+                <h3 className="font-bold text-emerald-900 text-xs flex items-center gap-1.5">
                   <CheckCircle className="h-4 w-4 text-emerald-600" />
-                  Hủy trước thời hạn quy định (Tự hủy online)
+                  Đơn cá nhân & Đơn nhóm mới (2026-v2)
                 </h3>
                 <p className="text-emerald-800 leading-normal">
-                  Người chơi có thể chủ động bấm <strong>&quot;Hủy đơn&quot;</strong> trong mục Chi tiết đơn đặt nếu thao tác trước thời hạn tối thiểu do sân cấu hình (thông thường trước từ <strong>12 đến 24 giờ</strong> trước giờ bắt đầu thi đấu).
+                  • Từ <strong>24 giờ trở lên</strong> trước giờ chơi đầu tiên: Hoàn <strong>100%</strong>.<br />
+                  • Từ <strong>4 giờ</strong> (Thành viên đã xác thực email khi đặt đơn) hoặc <strong>6 giờ</strong> (Vãng lai / chưa xác thực email) đến dưới 24 giờ: Hoàn <strong>50%</strong>.<br />
+                  • Dưới ngưỡng trên hoặc đã đến giờ chơi: Hoàn <strong>0%</strong>. Đơn chưa thanh toán có thể hủy trước giờ chơi không cần qua hạn cơ sở.
                 </p>
               </div>
 
-              <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-4">
-                <h3 className="font-bold text-rose-900 text-xs mb-1.5 flex items-center gap-1.5">
+              <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-4 space-y-1.5">
+                <h3 className="font-bold text-rose-900 text-xs flex items-center gap-1.5">
                   <AlertCircle className="h-4 w-4 text-rose-600" />
-                  Hủy sát giờ thi đấu (Dưới thời hạn quy định)
+                  Hạn tự hủy của cơ sở & Chính sách cũ
                 </h3>
                 <p className="text-rose-800 leading-normal">
-                  Nếu yêu cầu hủy phát sinh sát giờ thi đấu, hệ thống sẽ khóa chức năng tự hủy online. Khách hàng vui lòng liên hệ trực tiếp hotline của cơ sở sân để ban quản lý trực tiếp xem xét theo tình huống cụ thể.
+                  • Với đơn đã xác nhận hoặc đã thu tiền, bạn chỉ tự hủy online trước hạn <strong>cancelBeforeHours</strong> của sân. Sau hạn đó, vui lòng liên hệ trực tiếp sân.<br />
+                  • Đơn nhóm thuộc phiên bản chính sách cũ giữ nguyên cam kết cũ (&gt;24h: 100%, 12–24h: 50%, &lt;12h: 0%). Nhóm chưa xác nhận nhưng đã thu một phần, trưởng nhóm chủ động hủy hoặc hết hạn giữ chỗ được hoàn 100% phần tiền thực thu hợp lệ cho đúng người đã trả.
                 </p>
               </div>
+            </div>
+
+            <div className="rounded-xl border border-border bg-surface p-4 text-xs text-muted space-y-1">
+              <div className="font-bold text-ink">Quy định hủy riêng Huấn luyện viên (giữ nguyên sân):</div>
+              <p>
+                • Với đơn <strong>đã xác nhận và thanh toán đủ</strong>, khách có thể tự hủy riêng HLV theo mốc <strong>24/6 giờ</strong> (≥24h: 100%, 6–dưới 24h: 50%, dưới 6h: 0% nhưng vẫn giải phóng lịch HLV). Phần phí hủy HLV giữ lại được tách riêng, không tính hoàn lại nếu sau đó hủy tiếp sân.
+              </p>
+              <p>
+                • Nếu <strong>HLV chủ động hủy</strong> trước giờ dạy, hệ thống bỏ 100% phí HLV khỏi đơn, phần tiền vượt tổng mới chuyển chờ hoàn theo chứng từ thu và lịch sân vẫn giữ nguyên.
+              </p>
             </div>
           </div>
         </section>
@@ -88,35 +101,44 @@ export default function PolicyPage() {
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-court-600" />
-            3. Quy trình Xử lý Hoàn tiền minh bạch
+            3. Quy trình 4 giai đoạn Duyệt & Hoàn tiền minh bạch
           </h2>
           <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
             <p className="text-xs text-muted leading-relaxed">
-              Để đảm bảo minh bạch tài chính, quý khách lưu ý sự khác biệt rõ rệt giữa hai giai đoạn:
+              Ngay khi tiếp nhận yêu cầu hủy hợp lệ, sân được giải phóng và hệ thống ghi nhận nguyên trạng mốc thời gian, phiên bản chính sách và số tiền dự kiến. Yêu cầu qua 4 giai đoạn:
             </p>
 
             <div className="space-y-3">
               <div className="rounded-lg bg-muted/10 p-3.5 border border-border/80">
                 <div className="font-semibold text-ink text-xs mb-1">
-                  1. Giai đoạn: Gửi yêu cầu hoàn tiền (Refund Requested / Pending)
+                  1. Chờ duyệt hủy (đủ điều kiện tự duyệt sau 24 giờ, xử lý ở lần chạy kế tiếp)
                 </div>
                 <p className="text-xs text-muted leading-normal">
-                  Sau khi đơn được hủy hợp lệ, hệ thống sẽ ghi nhận yêu cầu hoàn tiền vào danh sách chờ xử lý đối soát của cơ sở. Tại thời điểm này, tiền chưa chuyển về tài khoản của bạn ngay lập tức.
+                  Chủ sân hoặc Quản trị viên kiểm tra và duyệt mức hoàn đã chốt. Nếu quá 24 giờ chưa duyệt tay và dữ liệu đối soát hợp lệ, tác vụ tự động hàng ngày ở lần chạy kế tiếp sẽ tự duyệt theo đúng số tiền đã chốt (các ca thiếu chứng từ sẽ đưa vào hàng đợi đối soát thủ công).
+                </p>
+              </div>
+
+              <div className="rounded-lg bg-amber-50/70 p-3.5 border border-amber-200">
+                <div className="font-semibold text-amber-900 text-xs mb-1">
+                  2. Đã duyệt · Chờ hoàn tiền (hoặc Đã hủy, không hoàn tiền nếu mức hoàn = 0đ)
+                </div>
+                <p className="text-xs text-amber-800 leading-normal">
+                  Nghĩa vụ hoàn đã được ghi nhận trên sổ hoàn tiền theo đúng giao dịch gốc, chờ bộ phận tài chính / chủ sân thực hiện chuyển khoản hoàn trả thực tế.
                 </p>
               </div>
 
               <div className="rounded-lg bg-court-50/70 p-3.5 border border-court-200">
                 <div className="font-semibold text-court-800 text-xs mb-1">
-                  2. Giai đoạn: Đã hoàn tiền thành công (Refund Completed)
+                  3. Đã hoàn tiền thành công (khi có mã chứng từ chi thực tế)
                 </div>
                 <p className="text-xs text-court-700 leading-normal">
-                  Chủ sân hoặc bộ phận kế toán sẽ thực hiện lệnh chuyển khoản hoàn tiền về số tài khoản ngân hàng của bạn. Thời gian nhận được tiền phụ thuộc vào thời gian đối soát và ngân hàng thụ hưởng (thông thường từ 1 đến 3 ngày làm việc).
+                  Chủ sân hoặc bộ phận kế toán chỉ chuyển sang &quot;Đã hoàn tiền&quot; sau khi chuyển khoản thành công cho người thực trả và nhập mã chứng từ chi lên hệ thống.
                 </p>
               </div>
             </div>
 
             <p className="text-[11px] text-muted italic">
-              * Lưu ý: Tùy thuộc vào chính sách riêng của từng câu lạc bộ/cơ sở sân, một khoản phí hủy đơn hoặc phí dịch vụ cổng giao dịch có thể được khấu trừ theo quy định đã công bố tại trang thông tin sân.
+              * Lưu ý: Tiền hoàn luôn được tách khỏi phí hủy HLV đã khấu trừ (nếu có) và hoàn trả theo đúng chứng từ giao dịch gốc.
             </p>
           </div>
         </section>

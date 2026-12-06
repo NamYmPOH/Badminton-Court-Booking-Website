@@ -73,6 +73,7 @@ interface VenueManageData {
   status: string;
   courts: CourtConfig[];
   pricingRules: PricingRuleConfig[];
+  forceMajeurePolicy?: Record<string, number> | null;
 }
 
 interface VenueInfoManageTabProps {
@@ -145,10 +146,27 @@ export default function VenueInfoManageTab({
   const [maxBookingMin, setMaxBookingMin] = useState(240);
   const [advanceDays, setAdvanceDays] = useState(30);
 
-  // Tiện ích & Sân con & Bảng giá
+  // Tiện ích & Sân con & Bảng giá & Chính sách sự cố
   const [selectedAmenities, setSelectedAmenities] = useState<Amenity[]>([]);
   const [courts, setCourts] = useState<CourtConfig[]>([]);
   const [pricingRules, setPricingRules] = useState<PricingRuleConfig[]>([]);
+  const [forceMajeurePolicy, setForceMajeurePolicy] = useState<Record<string, number>>({});
+  const [incidents, setIncidents] = useState<
+    Array<{
+      id: string;
+      incidentType: string;
+      requestType: string;
+      description: string;
+      status: string;
+      refundRate?: number | null;
+      refundAmount?: number | null;
+      adminNote?: string | null;
+      createdAt: string;
+      booking: { id: string; code: string; customerName: string; customerPhone: string; total: number };
+    }>
+  >([]);
+  const [incidentBusyId, setIncidentBusyId] = useState<string | null>(null);
+  const [incidentNoteMap, setIncidentNoteMap] = useState<Record<string, string>>({});
 
   const loadVenueData = useCallback(async () => {
     if (!venueId) return;
@@ -182,6 +200,17 @@ export default function VenueInfoManageTab({
       setSelectedAmenities(v.amenities || []);
       setCourts(v.courts || []);
       setPricingRules(v.pricingRules || []);
+      setForceMajeurePolicy(v.forceMajeurePolicy || {});
+
+      try {
+        const incRes = await fetch(`/api/admin/incidents?venueId=${encodeURIComponent(venueId)}`, { cache: "no-store" });
+        const incJson = await incRes.json();
+        if (incRes.ok && incJson.success) {
+          setIncidents(incJson.incidents || []);
+        }
+      } catch {
+        // Không làm gián đoạn tải cấu hình sân nếu chưa có quyền hoặc lỗi tạm
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Có lỗi xảy ra khi tải dữ liệu.");
     } finally {
@@ -305,6 +334,7 @@ export default function VenueInfoManageTab({
     setSelectedAmenities(data.amenities || []);
     setCourts(data.courts || []);
     setPricingRules(data.pricingRules || []);
+    setForceMajeurePolicy(data.forceMajeurePolicy || {});
     toast.info("Đã khôi phục dữ liệu ban đầu.");
   };
 
@@ -349,6 +379,7 @@ export default function VenueInfoManageTab({
         maxBookingMin: Number(maxBookingMin),
         advanceDays: Number(advanceDays),
         amenities: selectedAmenities,
+        forceMajeurePolicy: Object.keys(forceMajeurePolicy).length > 0 ? forceMajeurePolicy : null,
         courts: courts.map((c, i) => ({
           ...(c.id ? { id: c.id } : {}),
           name: c.name.trim(),
@@ -944,6 +975,120 @@ export default function VenueInfoManageTab({
                     />
                   </div>
                 </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 6. Chính sách hoàn tiền sự cố bất khả kháng & Yêu cầu sự cố tại cơ sở */}
+      <section className="rounded-card border border-border bg-surface p-5 shadow-xs space-y-4">
+        <div className="border-b border-border/80 pb-3">
+          <h3 className="text-sm font-bold text-ink">Chính sách & Thẩm định Sự cố bất khả kháng</h3>
+          <p className="text-[11px] text-muted">
+            Cấu hình tỷ lệ hoàn (%) cho từng loại sự cố tại cơ sở. Nếu bỏ trống, hệ thống chuyển sang thỏa thuận thủ công thay vì mặc định 100%.
+          </p>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+          {[
+            ["HEAVY_RAIN", "Mưa lớn / Ngập lụt"],
+            ["POWER_OUTAGE", "Mất điện tại sân"],
+            ["COURT_MAINTENANCE", "Bảo trì sân đột xuất"],
+            ["SYSTEM_ERROR", "Lỗi hệ thống"],
+            ["OTHER", "Sự cố bất khả kháng khác"],
+          ].map(([key, label]) => (
+            <div key={key} className="rounded-control border border-border bg-bg p-3">
+              <label className="block font-semibold text-ink mb-1">{label}</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  placeholder="Chưa cấu hình (thủ công)"
+                  value={typeof forceMajeurePolicy[key] === "number" ? forceMajeurePolicy[key] : ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForceMajeurePolicy((prev) => {
+                      const next = { ...prev };
+                      if (val === "") delete next[key];
+                      else next[key] = Math.min(100, Math.max(0, Number(val)));
+                      return next;
+                    });
+                  }}
+                  className="w-full rounded-control border border-border bg-surface px-2.5 py-1.5 text-xs text-ink outline-none focus:border-court-500"
+                />
+                <span className="text-muted font-semibold">%</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {incidents.length > 0 && (
+          <div className="space-y-2.5 pt-2 border-t border-border/70">
+            <h4 className="text-xs font-bold text-ink">Yêu cầu báo sự cố gần đây ({incidents.length})</h4>
+            {incidents.map((inc) => (
+              <div key={inc.id} className="rounded-control border border-border bg-bg p-3 text-xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-ink">
+                    #{inc.booking.code} · {inc.booking.customerName} ({inc.incidentType} · {inc.requestType})
+                  </span>
+                  <span className="rounded bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                    {inc.status}
+                  </span>
+                </div>
+                <p className="text-muted">{inc.description}</p>
+                {inc.status === "PENDING" && (
+                  <div className="space-y-2 pt-1">
+                    <input
+                      type="text"
+                      placeholder="Ghi chú thẩm định của chủ sân (tối thiểu 5 ký tự)..."
+                      value={incidentNoteMap[inc.id] || ""}
+                      onChange={(e) => setIncidentNoteMap((prev) => ({ ...prev, [inc.id]: e.target.value }))}
+                      className="w-full rounded-control border border-border bg-surface px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="flex flex-wrap gap-2">
+                      {(["APPROVE", "MANUAL_REVIEW", "REJECT"] as const).map((act) => (
+                        <button
+                          key={act}
+                          type="button"
+                          disabled={incidentBusyId === inc.id || (incidentNoteMap[inc.id] || "").trim().length < 5}
+                          onClick={async () => {
+                            setIncidentBusyId(inc.id);
+                            try {
+                              const res = await fetch("/api/admin/incidents", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  incidentId: inc.id,
+                                  action: act,
+                                  adminNote: (incidentNoteMap[inc.id] || "").trim(),
+                                }),
+                              });
+                              const json = await res.json();
+                              if (!res.ok) throw new Error(json.message || "Thao tác sự cố thất bại.");
+                              toast.success(json.message || "Đã cập nhật trạng thái sự cố.");
+                              void loadVenueData();
+                            } catch (err) {
+                              toast.error(err instanceof Error ? err.message : "Lỗi xử lý sự cố");
+                            } finally {
+                              setIncidentBusyId(null);
+                            }
+                          }}
+                          className={`rounded-control px-3 py-1 text-[11px] font-bold text-white disabled:opacity-50 ${
+                            act === "APPROVE"
+                              ? "bg-emerald-600 hover:bg-emerald-700"
+                              : act === "MANUAL_REVIEW"
+                              ? "bg-amber-600 hover:bg-amber-700"
+                              : "bg-rose-600 hover:bg-rose-700"
+                          }`}
+                        >
+                          {act === "APPROVE" ? "Xác nhận sự cố" : act === "MANUAL_REVIEW" ? "Thỏa thuận thủ công" : "Từ chối"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             ))}
           </div>

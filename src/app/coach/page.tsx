@@ -276,7 +276,7 @@ export default function CoachPortalPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Hủy buổi dạy thất bại.");
-      toast.success("Đã hủy buổi dạy. 100% học phí đã được ghi nhận hoàn trả cho khách hàng.");
+      toast.success("Đã hủy buổi dạy. Hệ thống đã bỏ 100% phí HLV và chuyển phần tiền vượt (nếu có) sang chờ hoàn.");
       setCancelModalBooking(null);
       setCancelReason("");
       fetchBookings();
@@ -909,7 +909,7 @@ export default function CoachPortalPage() {
             </div>
             <p className="mt-2 text-xs text-muted">
               Buổi dạy đơn <strong>{cancelModalBooking.bookingCode}</strong> ({cancelModalBooking.customerName}) sẽ bị hủy.
-              Theo quy định, <strong>100% học phí ({formatVND(cancelModalBooking.fee)})</strong> sẽ được tự động hoàn trả cho khách hàng. Sân đấu của khách vẫn được giữ nguyên.
+              Hệ thống sẽ bỏ <strong>100% phí HLV ({formatVND(cancelModalBooking.fee)})</strong> khỏi đơn. Phần tiền khách đã thanh toán vượt tổng mới sẽ được ghi nhận vào danh sách chờ hoàn; lịch sân của khách vẫn được giữ nguyên.
             </p>
 
             <div className="mt-4">
@@ -940,7 +940,7 @@ export default function CoachPortalPage() {
                 onClick={handleCancelBooking}
                 className="rounded-control bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
               >
-                {cancelling ? "Đang xử lý..." : "Xác nhận hủy & hoàn tiền 100%"}
+                {cancelling ? "Đang xử lý..." : "Xác nhận hủy ca & bỏ phí HLV"}
               </button>
             </div>
           </div>

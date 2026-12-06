@@ -266,10 +266,10 @@ export async function confirmBookingIncident(
       };
     }
 
-    // Có cấu hình tỷ lệ hợp lệ:
+    // Có cấu hình tỷ lệ hợp lệ: tính trên phần tiền sân hợp lệ còn lại (không gồm phí hủy HLV đã khấu trừ)
     const resolution = input.resolution || incident.requestType;
     const ledger = await refundLedger(tx, incident.booking.id);
-    const refundAmount = Math.floor(ledger.available * (configuredRate / 100));
+    const refundAmount = Math.floor(ledger.courtAvailable * (configuredRate / 100));
 
     if (resolution === "REFUND") {
       // Hủy đơn và duyệt hoàn tiền theo tỷ lệ cấu hình sự cố
@@ -279,8 +279,17 @@ export async function confirmBookingIncident(
           incident.booking,
           refundAmount,
           `Xác nhận sự cố: ${INCIDENT_LABELS[incident.incidentType as IncidentType]} (${configuredRate}%) - ${cleanNote}`,
-          now
+          now,
+          { cancelOrigin: "FORCE_MAJEURE" }
         );
+        await tx.booking.update({
+          where: { id: incident.booking.id },
+          data: {
+            cancelExpectedRate: configuredRate,
+            cancelExpectedAmount: refundAmount,
+            cancelNonRefundable: Math.max(0, ledger.courtAvailable - refundAmount),
+          },
+        });
       }
     }
 

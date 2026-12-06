@@ -239,10 +239,33 @@ export default function GroupPaymentPage({
                 </p>
               </>
             )}
+            {(group.isMember || group.isOperator) &&
+              group.financialSummary &&
+              (group.financialSummary.approved > 0 ||
+                group.financialSummary.forfeitedCoachFee > 0 ||
+                group.financialSummary.hasLatePayments) && (
+                <div className="flex flex-wrap gap-3 rounded-lg border border-border/70 bg-bg px-3 py-2 text-xs text-muted">
+                  <span>
+                    Thực thu: <strong className="text-ink">{formatVND(group.financialSummary.received)}</strong>
+                  </span>
+                  <span>
+                    Chờ hoàn: <strong className="text-amber-700">{formatVND(group.financialSummary.pending)}</strong>
+                  </span>
+                  <span>
+                    Đã hoàn: <strong className="text-emerald-700">{formatVND(group.financialSummary.completed)}</strong>
+                  </span>
+                  {group.financialSummary.forfeitedCoachFee > 0 && (
+                    <span>
+                      Phí hủy HLV giữ lại: <strong className="text-rose-700">{formatVND(group.financialSummary.forfeitedCoachFee)}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
             {group.closed ? (
               <p className="text-rose-600">
-                Đơn đã đóng. Không chuyển thêm vào các QR cũ. Các khoản đã thu
-                được xử lý theo chính sách hoàn.
+                {group.cancelRequestedAt && !group.cancelApprovedAt
+                  ? `Đã gửi yêu cầu hủy đơn nhóm · Sân và QR đã đóng. Mức hoàn dự kiến đã chốt: ${formatVND(group.cancelExpectedAmount ?? 0)} (${group.cancelExpectedRate ?? 0}%). Yêu cầu đủ điều kiện tự duyệt sau 24 giờ ở kỳ xử lý kế tiếp.`
+                  : "Đơn đã đóng. Không chuyển thêm vào các QR cũ. Các khoản đã thu được xử lý theo chính sách hoàn."}
               </p>
             ) : group.paymentStatus === "PAID" ? (
               <p className="font-semibold text-emerald-600">
@@ -730,12 +753,26 @@ export default function GroupPaymentPage({
               </h2>
               {confirmation.ids.length > 0 && <p>Phần được xác nhận: {group.shares.filter((s) => confirmation.ids.includes(s.id)).map((s) => `${s.position}. ${s.label}`).join(", ")}</p>}
               {confirmation.action === "CANCEL" && (
-                <p className="text-sm">
-                  Hủy trước giờ chơi trên 24 giờ: hoàn 100%; từ 12–24 giờ: 50%;
-                  dưới 12 giờ: không hoàn. Nhóm hết hạn giữ chỗ được lập yêu cầu
-                  hoàn toàn bộ tiền đã thu. Khoản hoàn cần được sân xử lý và xác
-                  nhận.
-                </p>
+                <div className="space-y-1 text-sm">
+                  {group.status === "PENDING_PAYMENT" ? (
+                    <p>
+                      Nhóm chưa xác nhận lịch: nếu chủ động hủy hợp lệ (trước hạn tự hủy{" "}
+                      <strong>{group.cancelBeforeHours} giờ</strong> của sân khi đã thu tiền), sân và toàn bộ mã QR đóng ngay; <strong>100% tiền sân thực thu hợp lệ</strong> sẽ đi qua quy trình duyệt và chờ hoàn về đúng người thực trả.
+                    </p>
+                  ) : group.policyVersion === "2026-v1-group" ? (
+                    <p>
+                      Chính sách nhóm cũ (2026-v1-group): Hủy trước giờ chơi trên 24 giờ hoàn 100%; từ 12–24 giờ hoàn 50%; dưới 12 giờ hoàn 0% (tự hủy online trước{" "}
+                      <strong>{group.cancelBeforeHours} giờ</strong>). Khi gửi hủy đơn đã thu tiền, sân và QR đóng ngay; khoản hoàn được duyệt thủ công hoặc đủ điều kiện tự duyệt sau 24 giờ ở kỳ chạy kế tiếp.
+                    </p>
+                  ) : (
+                    <p>
+                      Chính sách nhóm mới (2026-v2): Từ 24 giờ trở lên hoàn 100%; từ{" "}
+                      <strong>{group.refundTierCutoffHours} giờ</strong> đến dưới 24 giờ hoàn 50%; dưới{" "}
+                      <strong>{group.refundTierCutoffHours} giờ</strong> hoàn 0% (tự hủy online trước{" "}
+                      <strong>{group.cancelBeforeHours} giờ</strong>). Khi gửi hủy, sân và QR đóng ngay; khoản hoàn đi qua bước duyệt và chờ hoàn về đúng người thực trả.
+                    </p>
+                  )}
+                </div>
               )}
               <label className="block">
                 Lý do / ghi chú
@@ -775,6 +812,7 @@ export default function GroupPaymentPage({
                     {r.status === "COMPLETED"
                       ? "Đã xác nhận hoàn"
                       : r.status === "REVIEW_REQUIRED" ? "Cần đối soát chứng từ cũ" : "Chờ xử lý hoàn"}
+                    {r.payerLabel ? ` · Người nhận hoàn: ${r.payerLabel}` : ""}
                     {r.txnRef ? ` · ${r.txnRef}` : ""}
                   </p>
                   {group.isOperator && r.status === "PENDING" && (

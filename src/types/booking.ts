@@ -57,6 +57,32 @@ export interface BookingIncidentRecord {
   createdAt: string;
 }
 
+export interface BookingCoachSummary {
+  id: string;
+  coachName: string;
+  startsAt: string;
+  endsAt: string;
+  fee: number;
+  status: string;
+  cancelledBy?: string | null;
+  cancelPolicyRate?: number | null;
+  refundAmount?: number;
+  forfeitedFee?: number;
+  cancelReason?: string | null;
+}
+
+export interface BookingFinancialSummary {
+  received: number;
+  approved: number;
+  completed: number;
+  pending: number;
+  forfeitedCoachFee: number;
+  courtAvailable: number;
+  hasLatePayments: boolean;
+  lateReceived: number;
+  latePending: number;
+}
+
 export interface Booking {
   canReview?: boolean;
   review?: { id: string; rating: number; comment: string | null } | null;
@@ -67,12 +93,17 @@ export interface Booking {
   venueName: string;
   venueAddress: string;
   venueSlug: string;
+  cancelBeforeHours?: number;
   status: BookingStatus;
   paymentStatus: PaymentStatus;
   paymentMethod: "VNPAY" | "AT_VENUE" | "BANK_TRANSFER";
   subtotal: number;
   discount: number;
   total: number;
+  policyVersion?: string | null;
+  customerTier?: string | null;
+  refundTierCutoffHours?: number | null;
+  cancelOrigin?: string | null;
   cancelRequestedAt?: string | null;
   cancelApprovedAt?: string | null;
   cancelReviewDueAt?: string | null;
@@ -81,6 +112,8 @@ export interface Booking {
   cancelExpectedAmount?: number | null;
   cancelNonRefundable?: number | null;
   cancelPolicyVersion?: string | null;
+  coach?: BookingCoachSummary | null;
+  financialSummary?: BookingFinancialSummary | null;
   cancelCalculation?: {
     firstSlotStartsAt?: string;
     requestedAt?: string;

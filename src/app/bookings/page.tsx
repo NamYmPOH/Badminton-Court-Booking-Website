@@ -19,8 +19,10 @@ import {
   ArrowRightLeft,
   UserCheck,
   CloudRain,
+  UserMinus,
 } from "lucide-react";
 import { CancelBookingNoticeModal } from "@/components/features/booking/CancelBookingNoticeModal";
+import { CancelCoachModal } from "@/components/features/booking/CancelCoachModal";
 import { RescheduleModal } from "@/components/features/booking/RescheduleModal";
 import { TransferModal } from "@/components/features/booking/TransferModal";
 import { IncidentModal } from "@/components/features/booking/IncidentModal";
@@ -40,6 +42,10 @@ function BookingsContent() {
   const [cancelModalData, setCancelModalData] = useState<{
     code: string;
     venueName: string;
+  } | null>(null);
+  const [cancelCoachModalData, setCancelCoachModalData] = useState<{
+    code: string;
+    coachBookingId?: string;
   } | null>(null);
   const [rescheduleModalData, setRescheduleModalData] = useState<{
     code: string;
@@ -140,20 +146,31 @@ function BookingsContent() {
     if (booking.cancelRequestedAt && !booking.cancelApprovedAt) {
       return (
         <span className="font-semibold text-amber-600">
-          Chờ duyệt hủy trong 24 giờ · hạn {new Date(booking.cancelReviewDueAt!).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}
+          Chờ duyệt hủy · đủ điều kiện tự duyệt sau 24h (mốc {new Date(booking.cancelReviewDueAt!).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })})
         </span>
       );
     }
     if (booking.cancelApprovedAt) {
-      if (booking.refundAmountApproved === 0) {
+      if (booking.refundAmountApproved === 0 && !booking.financialSummary?.hasLatePayments) {
         return <span className="font-semibold text-muted">Đã hủy, không được hoàn tiền</span>;
       }
-      if (booking.paymentStatus === "REFUND_PENDING") {
-        return <span className="font-semibold text-amber-600">Đã duyệt, chờ hoàn tiền</span>;
+      if (booking.paymentStatus === "REFUND_PENDING" || (booking.financialSummary?.pending ?? 0) > 0) {
+        return <span className="font-semibold text-amber-600">Đã duyệt · Chờ hoàn tiền ({formatVND(booking.financialSummary?.pending ?? booking.refundAmountApproved ?? 0)})</span>;
       }
       if (booking.paymentStatus === "REFUNDED") {
-        return <span className="font-semibold text-muted">Đã hoàn tiền</span>;
+        return <span className="font-semibold text-muted">Đã hoàn tiền ({formatVND(booking.financialSummary?.completed ?? booking.refundAmountApproved ?? 0)})</span>;
       }
+    }
+    if (booking.coach?.status === "CANCELLED" && booking.status === "CONFIRMED") {
+      const pending = booking.financialSummary?.pending ?? booking.coach.refundAmount ?? 0;
+      const completed = booking.financialSummary?.completed ?? 0;
+      if (pending > 0) {
+        return <span className="font-semibold text-amber-600">Đã hủy HLV · Chờ hoàn {formatVND(pending)}</span>;
+      }
+      if (completed > 0) {
+        return <span className="font-semibold text-emerald-700">Đã hủy HLV · Đã hoàn {formatVND(completed)}</span>;
+      }
+      return <span className="font-semibold text-muted">Đã hủy HLV · Sân vẫn giữ</span>;
     }
     if (booking.paymentStatus === "PAID") {
       return <span className="font-semibold text-emerald-600">Đã thanh toán</span>;
@@ -195,6 +212,18 @@ function BookingsContent() {
           setRefreshKey((k) => k + 1);
           setCancelModalData(null);
           router.push("/bookings?tab=cancelled");
+        }}
+      />
+
+      {/* Modal tự hủy riêng HLV (giữ nguyên sân) */}
+      <CancelCoachModal
+        key={cancelCoachModalData?.code || "none-coach-cancel"}
+        isOpen={cancelCoachModalData !== null}
+        bookingCode={cancelCoachModalData?.code || ""}
+        coachBookingId={cancelCoachModalData?.coachBookingId}
+        onClose={() => setCancelCoachModalData(null)}
+        onCancelled={() => {
+          setRefreshKey((k) => k + 1);
         }}
       />
 
@@ -392,6 +421,37 @@ function BookingsContent() {
                 </div>
               </div>
 
+              {(booking.coach || (booking.financialSummary && (booking.financialSummary.approved > 0 || booking.financialSummary.forfeitedCoachFee > 0 || booking.financialSummary.hasLatePayments))) && (
+                <div className="mt-3 rounded-lg border border-border/70 bg-bg px-3 py-2 text-[11px] text-muted space-y-1">
+                  {booking.coach && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        HLV: <strong className="text-ink">{booking.coach.coachName}</strong> · Phí ban đầu {formatVND(booking.coach.fee)}
+                      </span>
+                      {booking.coach.status === "CANCELLED" ? (
+                        <span className="font-semibold text-amber-700">
+                          {booking.coach.cancelledBy === "COACH"
+                            ? `HLV đã hủy (bỏ 100% phí HLV · chờ hoàn ${formatVND(booking.coach.refundAmount ?? 0)})`
+                            : `Đã hủy HLV (${booking.coach.cancelPolicyRate ?? 0}% · chờ hoàn ${formatVND(booking.coach.refundAmount ?? 0)}${(booking.coach.forfeitedFee ?? 0) > 0 ? ` · phí hủy ${formatVND(booking.coach.forfeitedFee ?? 0)}` : ""})`}
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-court-700">Đang giữ lịch HLV</span>
+                      )}
+                    </div>
+                  )}
+                  {booking.financialSummary && (booking.financialSummary.approved > 0 || booking.financialSummary.forfeitedCoachFee > 0) && (
+                    <div className="flex flex-wrap gap-3 text-[11px]">
+                      <span>Đã thu: <strong className="text-ink">{formatVND(booking.financialSummary.received)}</strong></span>
+                      <span>Chờ hoàn: <strong className="text-amber-700">{formatVND(booking.financialSummary.pending)}</strong></span>
+                      <span>Đã hoàn: <strong className="text-emerald-700">{formatVND(booking.financialSummary.completed)}</strong></span>
+                      {booking.financialSummary.forfeitedCoachFee > 0 && (
+                        <span>Phí hủy HLV giữ lại: <strong className="text-rose-700">{formatVND(booking.financialSummary.forfeitedCoachFee)}</strong></span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Hàng hành động phù hợp ngữ cảnh */}
               <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-border/70 pt-3 text-xs">
                 {/* Các nút Đổi lịch, Chuyển nhượng, Báo sự cố, Hủy lịch khi đơn còn hiệu lực */}
@@ -440,6 +500,25 @@ function BookingsContent() {
                         <CloudRain size={12} className="text-amber-600" />
                         Báo sự cố
                       </button>
+
+                      {booking.status === "CONFIRMED" &&
+                        booking.paymentStatus === "PAID" &&
+                        booking.coach &&
+                        booking.coach.status === "CONFIRMED" && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCancelCoachModalData({
+                                code: booking.code,
+                                coachBookingId: booking.coach?.id,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-control border border-amber-300 px-3 py-1.5 font-medium text-amber-800 transition hover:bg-amber-50"
+                          >
+                            <UserMinus size={12} className="text-amber-600" />
+                            Hủy riêng HLV
+                          </button>
+                        )}
 
                       <button
                         type="button"

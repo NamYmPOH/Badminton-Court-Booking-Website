@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { requireAdmin } from "@/lib/admin-session";
+import { requirePaymentUser } from "@/lib/payment-session";
 import { assertSameOrigin } from "@/lib/admin-policy";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
 import { confirmBookingIncident } from "@/services/incident.service";
@@ -16,15 +16,32 @@ const confirmSchema = z.object({
   adminNote: z.string().trim().min(5, "Ghi chú thẩm định ít nhất 5 ký tự.").max(1000),
 }).strict();
 
+async function requireIncidentOperator() {
+  const userId = await requirePaymentUser();
+  const actor = await db.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, status: true, name: true },
+  });
+  if (!actor || actor.status !== "ACTIVE" || !["ADMIN", "OWNER"].includes(actor.role)) {
+    throw new PaymentError(403, "Chỉ chủ sân hoặc quản trị viên mới có quyền xử lý sự cố.");
+  }
+  return actor;
+}
+
 export async function GET(request: Request) {
   try {
-    await requireAdmin();
+    const actor = await requireIncidentOperator();
     const url = new URL(request.url);
     const status = url.searchParams.get("status");
+    const venueId = url.searchParams.get("venueId");
 
     const incidents = await db.bookingIncidentRequest.findMany({
       where: {
         ...(status ? { status } : {}),
+        booking: {
+          ...(actor.role === "OWNER" ? { venue: { ownerId: actor.id } } : {}),
+          ...(venueId ? { venueId } : {}),
+        },
       },
       include: {
         booking: {
@@ -34,7 +51,8 @@ export async function GET(request: Request) {
             customerName: true,
             customerPhone: true,
             total: true,
-            venue: { select: { name: true, forceMajeurePolicy: true } },
+            venueId: true,
+            venue: { select: { id: true, name: true, forceMajeurePolicy: true } },
           },
         },
       },
@@ -42,7 +60,7 @@ export async function GET(request: Request) {
       take: 50,
     });
 
-    return NextResponse.json({ success: true, incidents });
+    return NextResponse.json({ success: true, incidents }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return paymentErrorResponse(error);
   }
@@ -51,7 +69,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
-    const actor = await requireAdmin();
+    const actor = await requireIncidentOperator();
 
     const raw = await readPaymentBody(request, 4096);
     let body: unknown;

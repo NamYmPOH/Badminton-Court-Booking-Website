@@ -53,7 +53,7 @@ export async function POST(request: Request, { params }: { params: { code: strin
     return NextResponse.json({
       ...result,
       message: result.requiresApproval
-        ? "Đơn đã chuyển sang Đã hủy / Hết hạn. Yêu cầu sẽ được xem xét trong 24 giờ; tiền hoàn được xử lý sau khi duyệt."
+        ? "Đơn đã chuyển sang Đã hủy và nhả sân. Yêu cầu sẽ được xem xét trong 24 giờ và đủ điều kiện tự duyệt ở kỳ xử lý tự động kế tiếp sau 24 giờ; tiền hoàn được chi sau khi duyệt."
         : "Đơn đặt sân đã được hủy thành công.",
     });
   } catch (error) {

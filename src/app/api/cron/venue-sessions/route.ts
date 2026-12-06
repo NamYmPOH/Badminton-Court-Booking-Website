@@ -1,7 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { processOverdueAndCompletions } from "@/services/venue-session.service";
+import {
+  autoApproveOverdueCancellations,
+  processOverdueAndCompletions,
+} from "@/services/venue-session.service";
 import { cleanupExpiredBookings } from "@/services/booking-cleanup.service";
 import { PaymentError, paymentErrorResponse } from "@/lib/sepay";
 
@@ -22,15 +25,17 @@ export async function GET(request: Request) {
       throw new PaymentError(401, "Không có quyền thực hiện tác vụ bảo trì.");
     }
 
-    const [sessionResult, cleanupResult] = await Promise.all([
+    const [sessionResult, cleanupResult, autoApproveResult] = await Promise.all([
       processOverdueAndCompletions(db),
       cleanupExpiredBookings(db),
+      autoApproveOverdueCancellations(db),
     ]);
 
     return NextResponse.json({
       success: true,
       ...sessionResult,
       cleanup: cleanupResult,
+      autoApprove: autoApproveResult,
       timestamp: new Date().toISOString(),
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

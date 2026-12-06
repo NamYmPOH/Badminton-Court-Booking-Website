@@ -13,16 +13,24 @@ type Data = {
     customerPhone: string;
     cancelRequestedAt: string | null;
     cancelApprovedAt: string | null;
+    cancelOrigin: string | null;
     cancelReason: string | null;
     cancelExpectedRate: number | null;
     cancelExpectedAmount: number | null;
     cancelNonRefundable: number | null;
+    cancelPolicyVersion: string | null;
+    policyVersion: string | null;
+    customerTier: string | null;
+    refundTierCutoffHours: number | null;
+    reconciliationRequired: boolean;
+    reconciliationNote: string | null;
     cancelCalculation: {
       hoursRemaining?: number;
       refundRate?: number;
       availableBefore?: number;
       expectedRefund?: number;
       nonRefundable?: number;
+      forfeitedCoachFee?: number;
       summary?: string;
     } | null;
     refundAmountApproved: number | null;
@@ -31,9 +39,13 @@ type Data = {
   cancellationStage: "PENDING_APPROVAL" | "APPROVED_WAITING_REFUND" | "REFUNDED" | "CANCELLED_NO_REFUND";
   received: number;
   available: number;
+  totalAvailable?: number;
+  forfeitedCoachFee?: number;
   approved: number;
   completed: number;
   pendingDisbursement: number;
+  hasLatePayments?: boolean;
+  latePending?: number;
   refunds: {
     id: string;
     amount: number;
@@ -41,6 +53,8 @@ type Data = {
     status: string;
     reference: string | null;
     txnRef: string;
+    isLatePayment?: boolean;
+    payerHint?: string | null;
   }[];
 };
 
@@ -170,12 +184,17 @@ export default function CancellationManageModal({ id, onClose }: { id: string; o
                   <div className="flex items-center justify-between pt-1 border-t border-border/60">
                     <span className="text-muted flex items-center gap-1">
                       <Clock size={12} className={isOverdue ? "text-rose-600" : "text-amber-600"} />
-                      Hạn xử lý (24h):
+                      Mốc tự duyệt (sau 24h ở kỳ chạy kế tiếp):
                     </span>
                     <span className={`font-semibold ${isOverdue ? "text-rose-600" : "text-amber-600"}`}>
                       {reviewDueTime.toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}
-                      {isOverdue ? " (Đã quá hạn)" : ""}
+                      {isOverdue ? " (Đủ điều kiện tự duyệt)" : ""}
                     </span>
+                  </div>
+                )}
+                {data.booking.reconciliationRequired && (
+                  <div className="rounded bg-rose-50 p-2 text-rose-700 border border-rose-200 text-[11px]">
+                    Cần đối soát: {data.booking.reconciliationNote || "Kiểm tra chứng từ & snapshot"}
                   </div>
                 )}
               </div>
@@ -212,9 +231,15 @@ export default function CancellationManageModal({ id, onClose }: { id: string; o
                   <span className="font-bold text-sm text-ink">{money(data.received)}</span>
                 </div>
                 <div className="rounded bg-bg p-2.5 border border-border">
-                  <span className="text-muted block">Còn có thể duyệt hoàn:</span>
+                  <span className="text-muted block">Tiền sân còn có thể hoàn:</span>
                   <span className="font-bold text-sm text-court-600">{money(data.available)}</span>
                 </div>
+                {(data.forfeitedCoachFee ?? 0) > 0 && (
+                  <div className="col-span-2 rounded bg-rose-50/70 p-2 border border-rose-200 flex justify-between text-rose-800">
+                    <span>Phí hủy HLV đã khấu trừ (không hoàn lại):</span>
+                    <span className="font-bold">{money(data.forfeitedCoachFee ?? 0)}</span>
+                  </div>
+                )}
               </div>
 
               {/* Form phê duyệt hủy đơn */}
@@ -349,6 +374,11 @@ export default function CancellationManageModal({ id, onClose }: { id: string; o
                           Đã hoàn {money(r.completedAmount)} / {money(r.amount)}
                         </span>
                       </div>
+                      {r.payerHint && (
+                        <div className="rounded bg-sky-50 p-2 text-sky-900 border border-sky-200 text-[10px]">
+                          {r.payerHint}
+                        </div>
+                      )}
 
                       {r.amount > r.completedAmount ? (
                         <>

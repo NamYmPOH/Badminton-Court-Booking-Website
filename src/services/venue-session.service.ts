@@ -7,6 +7,10 @@ import { formatHour, vietnamDate } from "../lib/booking";
 import {
   evaluateCancellationPolicy,
   analyzeCancellationTime,
+  checkSelfCancellationEligibility,
+  resolveEffectivePolicyContext,
+  CANCELLATION_POLICY_VERSION,
+  WALKIN_REFUND_CUTOFF_HOURS,
   type CancellationPolicyResult,
 } from "../lib/cancellation-policy";
 import { approveCancellationInTransaction, releaseCancelledResources, completeRefund, refundLedger } from "./refund.service";
@@ -1455,6 +1459,9 @@ export async function createCounterBooking(
         createdByStaffId: actor.id,
         expiresAt: null, // Đơn tại quầy không hết hạn giữ chỗ như đơn online
         sessionStatus: "UPCOMING",
+        policyVersion: CANCELLATION_POLICY_VERSION,
+        customerTier: "WALK_IN",
+        refundTierCutoffHours: WALKIN_REFUND_CUTOFF_HOURS,
         items: {
           create: {
             courtId: court.id,
@@ -1522,6 +1529,303 @@ export async function createCounterBooking(
 
 // ───────────── Hủy Đơn & Hoàn Tiền ─────────────
 
+export interface RequestCancellationResult {
+  success: boolean;
+  status: "CANCELLED";
+  requiresApproval: boolean;
+  expectedRefundRate?: number;
+  expectedRefundAmount?: number;
+  nonRefundableAmount?: number;
+  refundApproved?: number;
+  calculation?: Record<string, unknown>;
+}
+
+export async function requestCancellationInTransaction(
+  tx: Prisma.TransactionClient,
+  actor: { id: string; role: string; status: string; name: string },
+  bookingId: string,
+  reason: string,
+  options?: { now?: Date; cancelOrigin?: string }
+): Promise<RequestCancellationResult> {
+  const now = options?.now ?? new Date();
+  const booking = await tx.booking.findUnique({
+    where: { id: bookingId },
+    include: {
+      venue: true,
+      items: true,
+      group: { select: { id: true, policyVersion: true, closedAt: true } },
+      payments: { where: { status: "PAID" } },
+    },
+  });
+  if (!booking) throw new PaymentError(404, "Không tìm thấy đơn đặt sân.");
+
+  const isCustomer = booking.userId === actor.id;
+  const isOwnerOrAdmin = actor.role === "ADMIN" || booking.venue.ownerId === actor.id;
+
+  if (!isCustomer && !isOwnerOrAdmin) {
+    const staff = await tx.venueStaff.findFirst({
+      where: { userId: actor.id, venueId: booking.venueId, isActive: true },
+    });
+    if (!staff) throw new PaymentError(403, "Bạn không có quyền thao tác trên đơn này.");
+  }
+
+  if (actor.status !== "ACTIVE") throw new PaymentError(403, "Tài khoản không hoạt động.");
+
+  // Nếu gửi lại yêu cầu khi đơn đang chờ duyệt: giữ nguyên tỷ lệ và thông số đã chốt, không ghi đè
+  if (booking.status === "CANCELLED" && booking.cancelRequestedAt && !booking.cancelApprovedAt) {
+    return {
+      success: true,
+      status: "CANCELLED",
+      requiresApproval: true,
+      expectedRefundRate: booking.cancelExpectedRate ?? 0,
+      expectedRefundAmount: booking.cancelExpectedAmount ?? 0,
+      nonRefundableAmount: booking.cancelNonRefundable ?? 0,
+    };
+  }
+
+  if (!["PENDING_PAYMENT", "CONFIRMED"].includes(booking.status)) {
+    throw new PaymentError(409, "Đơn đã kết thúc, đang sử dụng hoặc đã bị hủy.");
+  }
+
+  const ledger = await refundLedger(tx, booking.id);
+  const isPaid =
+    ledger.received > 0 ||
+    ["PAID", "PARTIALLY_PAID", "REFUND_PENDING", "REFUNDED"].includes(booking.paymentStatus);
+
+  if (isCustomer) {
+    const eligibility = checkSelfCancellationEligibility({
+      status: booking.status,
+      cancelRequestedAt: booking.cancelRequestedAt,
+      items: booking.items,
+      cancelBeforeHours: booking.venue.cancelBeforeHours,
+      hasPaidMoney: isPaid,
+      isOwnerOrAdmin: false,
+      now,
+    });
+    if (!eligibility.allowed) {
+      throw new PaymentError(
+        409,
+        eligibility.reason || "Đơn đã quá thời hạn tự hủy trực tuyến theo quy định của cơ sở."
+      );
+    }
+  } else {
+    const timeInfo = analyzeCancellationTime(booking.items, now);
+    if (!isOwnerOrAdmin && timeInfo && timeInfo.isPastOrStarted) {
+      throw new PaymentError(409, "Đơn đã đến hoặc qua giờ chơi. Không thể gửi yêu cầu hủy.");
+    }
+  }
+
+  const bookingWithGroup = booking as typeof booking & {
+    policyVersion?: string | null;
+    customerTier?: string | null;
+    refundTierCutoffHours?: number | null;
+    group?: { id: string; policyVersion?: string | null; closedAt?: Date | null } | null;
+  };
+  const policyContext = resolveEffectivePolicyContext(bookingWithGroup, bookingWithGroup.group);
+  const effectiveOrigin =
+    !isCustomer && isOwnerOrAdmin && options?.cancelOrigin
+      ? options.cancelOrigin
+      : "CUSTOMER_REQUEST";
+
+  // Đơn chưa thu tiền: hủy tức thì, giải phóng tài nguyên, không tạo nghĩa vụ hoàn
+  if (!isPaid) {
+    await approveCancellationInTransaction(tx, booking, 0, reason, now, {
+      cancelOrigin: effectiveOrigin,
+    });
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        ...(bookingWithGroup.policyVersion ? {} : { policyVersion: policyContext.policyVersion }),
+        cancelPolicyVersion: policyContext.policyVersion,
+      },
+    });
+    await tx.adminAudit.create({
+      data: {
+        actorId: actor.id,
+        actorName: actor.name,
+        action: "CANCEL_UNPAID",
+        entityId: booking.id,
+        reason,
+        details: { bookingCode: booking.code, received: 0, additionalRefund: 0, approvedAmount: 0 },
+      },
+    });
+    return { success: true, status: "CANCELLED", requiresApproval: false, refundApproved: 0 };
+  }
+
+  // Tính toán chính sách hủy trên phần tiền sân hợp lệ còn lại (không gồm phí hủy HLV đã khấu trừ)
+  const timeInfo = analyzeCancellationTime(booking.items, now);
+  let firstSlotStartsAt = timeInfo ? timeInfo.firstSlotStartsAt : now;
+  let refundRate: number;
+  let expectedRefundAmount: number;
+  let nonRefundableAmount: number;
+  let calculation: Record<string, unknown>;
+
+  if (effectiveOrigin === "VENUE_FAULT" || effectiveOrigin === "FORCE_MAJEURE") {
+    refundRate = 100;
+    expectedRefundAmount = ledger.courtAvailable;
+    nonRefundableAmount = 0;
+    calculation = {
+      firstSlotStartsAt: firstSlotStartsAt.toISOString(),
+      requestedAt: now.toISOString(),
+      hoursRemaining: timeInfo ? Math.round(timeInfo.diffHours * 10) / 10 : 0,
+      refundRate: 100,
+      policyVersion: policyContext.policyVersion,
+      cancelOrigin: effectiveOrigin,
+      availableBefore: ledger.courtAvailable,
+      forfeitedCoachFee: ledger.forfeitedCoachFee,
+      expectedRefund: expectedRefundAmount,
+      nonRefundable: 0,
+      summary:
+        effectiveOrigin === "VENUE_FAULT"
+          ? "Hủy do sự cố/lỗi từ cơ sở: Hoàn 100% tiền thực thu hợp lệ."
+          : "Hủy do bất khả kháng: Hoàn 100% tiền thực thu hợp lệ.",
+    };
+  } else if (booking.status === "PENDING_PAYMENT" && bookingWithGroup.group) {
+    // Nhóm chưa xác nhận nhưng đã thu một phần, trưởng nhóm chủ động hủy: hoàn 100% tiền thực thu hợp lệ
+    refundRate = 100;
+    expectedRefundAmount = ledger.courtAvailable;
+    nonRefundableAmount = 0;
+    calculation = {
+      firstSlotStartsAt: firstSlotStartsAt.toISOString(),
+      requestedAt: now.toISOString(),
+      hoursRemaining: timeInfo ? Math.round(timeInfo.diffHours * 10) / 10 : 0,
+      refundRate: 100,
+      policyVersion: policyContext.policyVersion,
+      customerTier: policyContext.customerTier,
+      minTierHours: policyContext.minTierHours,
+      cancelOrigin: effectiveOrigin,
+      availableBefore: ledger.courtAvailable,
+      forfeitedCoachFee: ledger.forfeitedCoachFee,
+      expectedRefund: expectedRefundAmount,
+      nonRefundable: 0,
+      summary:
+        "Nhóm chủ động hủy khi đơn chưa xác nhận: Hoàn 100% tiền thực thu hợp lệ qua bước duyệt và hoàn tiền.",
+    };
+  } else {
+    const policy = evaluateCancellationPolicy(booking.items, ledger.courtAvailable, {
+      policyVersion: policyContext.policyVersion,
+      minTierHours: policyContext.minTierHours,
+      customerTier: policyContext.customerTier,
+      now,
+    });
+    refundRate = policy.refundRate;
+    expectedRefundAmount = policy.expectedRefundAmount;
+    nonRefundableAmount = policy.nonRefundableAmount;
+    firstSlotStartsAt = policy.firstSlotStartsAt;
+    calculation = {
+      ...policy.calculation,
+      forfeitedCoachFee: ledger.forfeitedCoachFee,
+      cancelOrigin: effectiveOrigin,
+    };
+  }
+
+  // Nếu là chủ sân hoặc admin thao tác trực tiếp (không phải chủ đơn tự hủy)
+  if (isOwnerOrAdmin && !isCustomer) {
+    const after = await approveCancellationInTransaction(
+      tx,
+      booking,
+      expectedRefundAmount,
+      reason,
+      now,
+      { cancelOrigin: effectiveOrigin }
+    );
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        ...(bookingWithGroup.policyVersion ? {} : { policyVersion: policyContext.policyVersion }),
+        cancelOrigin: effectiveOrigin,
+        cancelExpectedRate: refundRate,
+        cancelExpectedAmount: expectedRefundAmount,
+        cancelNonRefundable: nonRefundableAmount,
+        cancelPolicyVersion: policyContext.policyVersion,
+        cancelCalculation: calculation as Prisma.InputJsonObject,
+        cancelFirstSlotStartsAt: firstSlotStartsAt,
+      },
+    });
+    await tx.adminAudit.create({
+      data: {
+        actorId: actor.id,
+        actorName: actor.name,
+        action: "APPROVE_CANCEL",
+        entityId: booking.id,
+        reason,
+        details: {
+          bookingCode: booking.code,
+          cancelOrigin: effectiveOrigin,
+          received: ledger.received,
+          additionalRefund: expectedRefundAmount,
+          approvedAmount: after.approved,
+        },
+      },
+    });
+    return {
+      success: true,
+      status: "CANCELLED",
+      requiresApproval: false,
+      refundApproved: after.approved,
+    };
+  }
+
+  // Nhả sân và đóng QR ngay; nghĩa vụ hoàn chỉ được ghi nhận khi quản lý duyệt hoặc cron sau 24h
+  await releaseCancelledResources(tx, booking.id, reason, now);
+  await tx.booking.update({
+    where: { id: booking.id },
+    data: {
+      ...(bookingWithGroup.policyVersion ? {} : { policyVersion: policyContext.policyVersion }),
+      status: "CANCELLED",
+      cancelledAt: now,
+      expiresAt: null,
+      cancelRequestedAt: now,
+      cancelOrigin: effectiveOrigin,
+      cancelReason: reason,
+      cancelExpectedRate: refundRate,
+      cancelExpectedAmount: expectedRefundAmount,
+      cancelNonRefundable: nonRefundableAmount,
+      cancelPolicyVersion: policyContext.policyVersion,
+      cancelCalculation: calculation as Prisma.InputJsonObject,
+      cancelFirstSlotStartsAt: firstSlotStartsAt,
+    },
+  });
+
+  await tx.adminAudit.create({
+    data: {
+      actorId: actor.id,
+      actorName: actor.name,
+      action: "REQUEST_CANCEL",
+      entityId: booking.id,
+      reason,
+      details: {
+        bookingCode: booking.code,
+        requesterRole: isCustomer ? "CUSTOMER" : "STAFF",
+        cancelOrigin: effectiveOrigin,
+        policyVersion: policyContext.policyVersion,
+        refundRate,
+        expectedRefundAmount,
+        nonRefundableAmount,
+        forfeitedCoachFee: ledger.forfeitedCoachFee,
+      },
+    },
+  });
+
+  await sendVenueNotification(
+    tx,
+    booking.venueId,
+    `Yêu cầu hủy đơn · ${booking.code}`,
+    `${isCustomer ? "Khách hàng" : "Nhân viên"} đã gửi yêu cầu hủy đơn ${booking.code}. Tỷ lệ hoàn: ${refundRate}% (${expectedRefundAmount.toLocaleString("vi-VN")}đ). Lý do: ${reason}`,
+    { tag: "CANCEL_REQUEST", bookingId: booking.id, bookingCode: booking.code }
+  );
+
+  return {
+    success: true,
+    status: "CANCELLED",
+    requiresApproval: true,
+    expectedRefundRate: refundRate,
+    expectedRefundAmount,
+    nonRefundableAmount,
+    calculation,
+  };
+}
+
 export async function requestBookingCancellation(
   db: PrismaClient,
   actor: { id: string; role: string; status: string; name: string },
@@ -1530,145 +1834,14 @@ export async function requestBookingCancellation(
   now = new Date()
 ) {
   return serializable(db, async (tx) => {
-    const currentActor = await tx.user.findUnique({ where: { id: actor.id }, select: { id: true, role: true, status: true, name: true } });
-    if (!currentActor || currentActor.status !== "ACTIVE") throw new PaymentError(403, "Tài khoản không hoạt động.");
-    actor = currentActor;
-    const booking = await tx.booking.findUnique({
-      where: { id: bookingId },
-      include: {
-        venue: true,
-        items: true,
-        payments: { where: { status: "PAID" } },
-      },
+    const currentActor = await tx.user.findUnique({
+      where: { id: actor.id },
+      select: { id: true, role: true, status: true, name: true },
     });
-    if (!booking) throw new PaymentError(404, "Không tìm thấy đơn đặt sân.");
-
-    const isCustomer = booking.userId === actor.id;
-    let isOwnerOrAdmin = actor.role === "ADMIN" || booking.venue.ownerId === actor.id;
-
-    if (!isCustomer && !isOwnerOrAdmin) {
-      const staff = await tx.venueStaff.findFirst({
-        where: { userId: actor.id, venueId: booking.venueId, isActive: true },
-      });
-      if (!staff) throw new PaymentError(403, "Bạn không có quyền thao tác trên đơn này.");
+    if (!currentActor || currentActor.status !== "ACTIVE") {
+      throw new PaymentError(403, "Tài khoản không hoạt động.");
     }
-
-    if (actor.status !== "ACTIVE") throw new PaymentError(403, "Tài khoản không hoạt động.");
-
-    // Nếu khách gửi lại yêu cầu khi đơn đang chờ duyệt: giữ nguyên tỷ lệ và thông số đã chốt, không ghi đè
-    if (booking.status === "CANCELLED" && booking.cancelRequestedAt && !booking.cancelApprovedAt) {
-      return {
-        success: true,
-        status: "CANCELLED",
-        requiresApproval: true,
-        expectedRefundRate: booking.cancelExpectedRate ?? 0,
-        expectedRefundAmount: booking.cancelExpectedAmount ?? 0,
-        nonRefundableAmount: booking.cancelNonRefundable ?? 0,
-      };
-    }
-
-    if (!["PENDING_PAYMENT", "CONFIRMED"].includes(booking.status)) {
-      throw new PaymentError(409, "Đơn đã kết thúc, đang sử dụng hoặc đã bị hủy.");
-    }
-
-    // Đơn đã bắt đầu, đang sử dụng hoặc hoàn tất không được hủy bằng luồng khách hàng thông thường
-    const timeInfo = analyzeCancellationTime(booking.items, now);
-    if (isCustomer && timeInfo && timeInfo.isPastOrStarted) {
-      throw new PaymentError(409, "Đơn đã đến hoặc qua giờ chơi. Không thể hủy bằng luồng khách hàng thông thường.");
-    }
-
-    const ledger = await refundLedger(tx, booking.id);
-    const isPaid = ledger.received > 0 || ["PAID", "PARTIALLY_PAID", "REFUND_PENDING", "REFUNDED"].includes(booking.paymentStatus);
-
-    // Đơn chưa thu tiền: hủy tức thì, giải phóng tài nguyên, không tạo nghĩa vụ hoàn
-    if (!isPaid) {
-      const after = await approveCancellationInTransaction(tx, booking, 0, reason, now);
-      await tx.adminAudit.create({ data: {
-        actorId: actor.id, actorName: actor.name, action: "CANCEL_UNPAID",
-        entityId: booking.id, reason,
-        details: { bookingCode: booking.code, received: 0, additionalRefund: 0, approvedAmount: 0 },
-      } });
-      return { success: true, status: "CANCELLED", requiresApproval: false, refundApproved: 0 };
-    }
-
-    // Tính toán chính sách hủy theo thời gian server và tiền thực thu hợp lệ còn được hoàn
-    const policy = evaluateCancellationPolicy(booking.items, ledger.available, now);
-
-    // Nếu là chủ sân hoặc admin thao tác trực tiếp (hủy đơn khẩn cấp từ ban quản trị)
-    if (isOwnerOrAdmin && !isCustomer) {
-      const after = await approveCancellationInTransaction(tx, booking, policy.expectedRefundAmount, reason, now);
-      await tx.booking.update({
-        where: { id: booking.id },
-        data: {
-          cancelExpectedRate: policy.refundRate,
-          cancelExpectedAmount: policy.expectedRefundAmount,
-          cancelNonRefundable: policy.nonRefundableAmount,
-          cancelPolicyVersion: policy.policyVersion,
-          cancelCalculation: policy.calculation as Prisma.InputJsonObject,
-          cancelFirstSlotStartsAt: policy.firstSlotStartsAt,
-        },
-      });
-      await tx.adminAudit.create({ data: {
-        actorId: actor.id, actorName: actor.name, action: "APPROVE_CANCEL",
-        entityId: booking.id, reason,
-        details: { bookingCode: booking.code, received: ledger.received, additionalRefund: policy.expectedRefundAmount, approvedAmount: after.approved },
-      } });
-      return { success: true, status: "CANCELLED", requiresApproval: false, refundApproved: after.approved };
-    }
-
-    // Nhả sân ngay; nghĩa vụ hoàn chỉ được ghi nhận khi quản lý duyệt
-    await releaseCancelledResources(tx, booking.id, reason, now);
-    await tx.booking.update({
-      where: { id: booking.id },
-      data: {
-        status: "CANCELLED",
-        cancelledAt: now,
-        expiresAt: null,
-        cancelRequestedAt: now,
-        cancelReason: reason,
-        cancelExpectedRate: policy.refundRate,
-        cancelExpectedAmount: policy.expectedRefundAmount,
-        cancelNonRefundable: policy.nonRefundableAmount,
-        cancelPolicyVersion: policy.policyVersion,
-        cancelCalculation: policy.calculation as Prisma.InputJsonObject,
-        cancelFirstSlotStartsAt: policy.firstSlotStartsAt,
-      },
-    });
-
-    await tx.adminAudit.create({
-      data: {
-        actorId: actor.id,
-        actorName: actor.name,
-        action: "REQUEST_CANCEL",
-        entityId: booking.id,
-        reason,
-        details: {
-          bookingCode: booking.code,
-          requesterRole: isCustomer ? "CUSTOMER" : "STAFF",
-          refundRate: policy.refundRate,
-          expectedRefundAmount: policy.expectedRefundAmount,
-          nonRefundableAmount: policy.nonRefundableAmount,
-        },
-      },
-    });
-
-    await sendVenueNotification(
-      tx,
-      booking.venueId,
-      `Yêu cầu hủy đơn · ${booking.code}`,
-      `${isCustomer ? "Khách hàng" : "Nhân viên"} đã gửi yêu cầu hủy đơn đã thanh toán ${booking.code}. Tỷ lệ hoàn: ${policy.refundRate}%. Lý do: ${reason}`,
-      { tag: "CANCEL_REQUEST", bookingId: booking.id, bookingCode: booking.code }
-    );
-
-    return {
-      success: true,
-      status: "CANCELLED",
-      requiresApproval: true,
-      expectedRefundRate: policy.refundRate,
-      expectedRefundAmount: policy.expectedRefundAmount,
-      nonRefundableAmount: policy.nonRefundableAmount,
-      calculation: policy.calculation,
-    };
+    return requestCancellationInTransaction(tx, currentActor, bookingId, reason, { now });
   });
 }
 
@@ -1680,7 +1853,8 @@ export async function approveBookingCancellation(
   reason = "Duyệt hủy đơn theo chính sách",
   override = false,
   overrideReason?: string,
-  now = new Date()
+  now = new Date(),
+  options?: { cancelOrigin?: string }
 ) {
   return serializable(db, async (tx) => {
     const currentActor = await tx.user.findUnique({ where: { id: actor.id }, select: { id: true, role: true, status: true, name: true } });
@@ -1707,13 +1881,14 @@ export async function approveBookingCancellation(
     }
 
     const ledger = await refundLedger(tx, booking.id);
+    const origin = options?.cancelOrigin ?? booking.cancelOrigin ?? "CUSTOMER_REQUEST";
+    const isVenueOrForceMajeure = origin === "VENUE_FAULT" || origin === "FORCE_MAJEURE";
 
-    // Xác định số tiền duyệt hoàn:
-    // Admin duyệt muộn không được làm thay đổi tỷ lệ đã xác định lúc khách gửi yêu cầu.
-    let finalAmount = booking.cancelExpectedAmount ?? refundAmount ?? 0;
+    let finalAmount = isVenueOrForceMajeure && typeof booking.cancelExpectedAmount !== "number"
+      ? refundAmount ?? ledger.courtAvailable
+      : booking.cancelExpectedAmount ?? refundAmount ?? 0;
 
     if (override) {
-      // Chỉ ADMIN mới có quyền duyệt ngoại lệ khác chính sách
       if (actor.role !== "ADMIN") {
         throw new PaymentError(403, "Chỉ Quản trị viên hệ thống (ADMIN) mới có quyền duyệt ngoại lệ khác chính sách.");
       }
@@ -1724,8 +1899,10 @@ export async function approveBookingCancellation(
         throw new PaymentError(400, "Số tiền duyệt ngoại lệ không hợp lệ.");
       }
       finalAmount = refundAmount;
+    } else if (isVenueOrForceMajeure && options?.cancelOrigin) {
+      // Nếu chuyển sang lỗi cơ sở / bất khả kháng, cho phép hoàn tới 100% tiền sân hợp lệ còn lại
+      finalAmount = typeof refundAmount === "number" ? refundAmount : ledger.courtAvailable;
     } else if (typeof refundAmount === "number" && typeof booking.cancelExpectedAmount === "number") {
-      // Nếu không bật cờ override mà nhập số tiền khác mức chính sách quy định -> chặn lại
       if (refundAmount !== booking.cancelExpectedAmount) {
         throw new PaymentError(
           400,
@@ -1734,11 +1911,39 @@ export async function approveBookingCancellation(
       }
     }
 
+    if (!override && finalAmount > ledger.courtAvailable) {
+      throw new PaymentError(
+        409,
+        `Số tiền duyệt hoàn (${finalAmount.toLocaleString("vi-VN")} đ) vượt quá phần tiền sân thực thu còn lại (${ledger.courtAvailable.toLocaleString("vi-VN")} đ).`
+      );
+    }
     if (finalAmount > ledger.available) {
-      throw new PaymentError(409, `Số tiền duyệt hoàn (${finalAmount.toLocaleString("vi-VN")} đ) vượt quá số tiền thực thu còn lại (${ledger.available.toLocaleString("vi-VN")} đ).`);
+      throw new PaymentError(
+        409,
+        `Số tiền duyệt hoàn (${finalAmount.toLocaleString("vi-VN")} đ) vượt quá số tiền thực thu còn lại (${ledger.available.toLocaleString("vi-VN")} đ).`
+      );
     }
 
-    const updatedLedger = await approveCancellationInTransaction(tx, booking, finalAmount, reason, now);
+    const updatedLedger = await approveCancellationInTransaction(
+      tx,
+      booking,
+      finalAmount,
+      reason,
+      now,
+      { cancelOrigin: origin, allowForfeitedOverride: override && actor.role === "ADMIN" }
+    );
+
+    if (isVenueOrForceMajeure && options?.cancelOrigin) {
+      await tx.booking.update({
+        where: { id: booking.id },
+        data: {
+          cancelOrigin: origin,
+          cancelExpectedAmount: finalAmount,
+          cancelExpectedRate: ledger.courtAvailable > 0 ? Math.round((finalAmount / ledger.courtAvailable) * 100) : 100,
+          cancelNonRefundable: Math.max(0, ledger.courtAvailable - finalAmount),
+        },
+      });
+    }
 
     await tx.adminAudit.create({
       data: {
@@ -1749,6 +1954,7 @@ export async function approveBookingCancellation(
         reason: override ? `[NGOẠI LỆ] ${overrideReason} | ${reason}` : reason,
         details: {
           bookingCode: booking.code,
+          cancelOrigin: origin,
           refundAmountApproved: finalAmount,
           approvedBy: actor.name,
           isOverride: override,
@@ -1760,6 +1966,158 @@ export async function approveBookingCancellation(
 
     return { success: true, refundAmountApproved: updatedLedger.approved };
   });
+}
+
+export async function autoApproveOverdueCancellations(
+  db: PrismaClient,
+  now = new Date()
+): Promise<{
+  processedCount: number;
+  autoApprovedCount: number;
+  flaggedReconciliationCount: number;
+  skippedCount: number;
+}> {
+  const cutoff = new Date(now.getTime() - 24 * 3600000);
+  const candidates = await db.booking.findMany({
+    where: {
+      status: "CANCELLED",
+      cancelApprovedAt: null,
+      cancelRequestedAt: { lte: cutoff },
+      reconciliationRequired: false,
+    },
+    select: { id: true },
+    orderBy: { cancelRequestedAt: "asc" },
+    take: 100,
+  });
+
+  let autoApprovedCount = 0;
+  let flaggedReconciliationCount = 0;
+  let skippedCount = 0;
+
+  for (const candidate of candidates) {
+    const outcome = await serializable(db, async (tx) => {
+      const booking = await tx.booking.findUnique({
+        where: { id: candidate.id },
+        include: { venue: true, items: true },
+      });
+      if (
+        !booking ||
+        booking.status !== "CANCELLED" ||
+        !booking.cancelRequestedAt ||
+        booking.cancelRequestedAt > cutoff ||
+        booking.cancelApprovedAt ||
+        booking.reconciliationRequired
+      ) {
+        return "SKIPPED" as const;
+      }
+
+      const flagForReconciliation = async (message: string) => {
+        await tx.booking.update({
+          where: { id: booking.id },
+          data: {
+            reconciliationRequired: true,
+            reconciliationNote: message.slice(0, 500),
+          },
+        });
+        await tx.adminAudit.create({
+          data: {
+            actorId: "SYSTEM_CRON",
+            actorName: "SYSTEM_CRON",
+            action: "AUTO_APPROVE_FLAGGED_RECONCILIATION",
+            entityId: booking.id,
+            reason: message,
+            details: { bookingCode: booking.code },
+          },
+        });
+        return "FLAGGED" as const;
+      };
+
+      const expected = booking.cancelExpectedAmount;
+      if (
+        typeof expected !== "number" ||
+        !Number.isSafeInteger(expected) ||
+        expected < 0 ||
+        typeof booking.cancelExpectedRate !== "number" ||
+        !booking.cancelPolicyVersion
+      ) {
+        return flagForReconciliation(
+          "Thiếu snapshot chính sách hoặc số tiền dự kiến hợp lệ khi đến hạn tự duyệt 24 giờ."
+        );
+      }
+
+      let ledger: Awaited<ReturnType<typeof refundLedger>>;
+      try {
+        ledger = await refundLedger(tx, booking.id);
+      } catch (err) {
+        return flagForReconciliation(
+          err instanceof Error
+            ? `Sổ hoàn tiền chưa nhất quán khi tự duyệt 24h: ${err.message}`
+            : "Lỗi kiểm tra sổ hoàn tiền khi tự duyệt 24h."
+        );
+      }
+
+      if (
+        ledger.received === 0 &&
+        ["PAID", "PARTIALLY_PAID", "REFUND_PENDING", "REFUNDED"].includes(booking.paymentStatus)
+      ) {
+        return flagForReconciliation("Đơn thiếu chứng từ thu tiền hợp lệ khi tự duyệt 24 giờ.");
+      }
+
+      if (expected > ledger.courtAvailable) {
+        return flagForReconciliation(
+          `Số tiền hoàn đã chốt (${expected.toLocaleString("vi-VN")}đ) vượt phần tiền sân hợp lệ (${ledger.courtAvailable.toLocaleString("vi-VN")}đ).`
+        );
+      }
+
+      const autoReason = `Tự động duyệt sau 24 giờ chờ xử lý (theo mức đã chốt ${booking.cancelExpectedRate}%).`;
+      await approveCancellationInTransaction(tx, booking, expected, autoReason, now, {
+        cancelOrigin: booking.cancelOrigin ?? "CUSTOMER_REQUEST",
+      });
+
+      await tx.adminAudit.create({
+        data: {
+          actorId: "SYSTEM_CRON",
+          actorName: "SYSTEM_CRON",
+          action: "AUTO_APPROVE_CANCEL",
+          entityId: booking.id,
+          reason: autoReason,
+          details: {
+            bookingCode: booking.code,
+            refundAmountApproved: expected,
+            policyRate: booking.cancelExpectedRate,
+            policyVersion: booking.cancelPolicyVersion,
+          },
+        },
+      });
+
+      if (booking.userId) {
+        await tx.notification.create({
+          data: {
+            userId: booking.userId,
+            type: "BOOKING_CANCELLED",
+            title: `Yêu cầu hủy đơn ${booking.code} đã được duyệt tự động`,
+            body:
+              expected > 0
+                ? `Yêu cầu hủy đã qua 24 giờ chờ xử lý và được hệ thống tự duyệt mức hoàn ${expected.toLocaleString("vi-VN")}đ (chuyển sang chờ chi hoàn).`
+                : `Yêu cầu hủy đã qua 24 giờ chờ xử lý và được hệ thống tự duyệt hoàn tất (số tiền hoàn: 0đ).`,
+          },
+        });
+      }
+
+      return "APPROVED" as const;
+    });
+
+    if (outcome === "APPROVED") autoApprovedCount++;
+    else if (outcome === "FLAGGED") flaggedReconciliationCount++;
+    else skippedCount++;
+  }
+
+  return {
+    processedCount: candidates.length,
+    autoApprovedCount,
+    flaggedReconciliationCount,
+    skippedCount,
+  };
 }
 
 export async function recordManualRefund(

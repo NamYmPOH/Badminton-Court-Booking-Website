@@ -2,7 +2,7 @@ import { db } from "@/lib/db";
 import { requireAdmin } from "@/lib/admin-session";
 import { assertSameOrigin } from "@/lib/admin-policy";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
-import { refundLedger } from "@/services/refund.service";
+import { isLateReceiptTxnRef, refundLedger } from "@/services/refund.service";
 import { approveBookingCancellation, recordManualRefund } from "@/services/venue-session.service";
 import { serializable } from "@/lib/transaction";
 import { z } from "zod";
@@ -16,6 +16,7 @@ const input = z.discriminatedUnion("action", [
       id: z.string().min(1),
       amount: z.number().int().nonnegative().optional(),
       reason: z.string().trim().min(5).max(500),
+      cancelOrigin: z.enum(["CUSTOMER_REQUEST", "VENUE_FAULT", "FORCE_MAJEURE"]).optional(),
       override: z.boolean().optional(),
       overrideReason: z.string().trim().max(500).optional(),
     })
@@ -50,6 +51,7 @@ export async function GET(request: Request) {
           customerPhone: true,
           cancelRequestedAt: true,
           cancelApprovedAt: true,
+          cancelOrigin: true,
           cancelReason: true,
           cancelExpectedRate: true,
           cancelExpectedAmount: true,
@@ -57,6 +59,11 @@ export async function GET(request: Request) {
           cancelPolicyVersion: true,
           cancelCalculation: true,
           cancelFirstSlotStartsAt: true,
+          policyVersion: true,
+          customerTier: true,
+          refundTierCutoffHours: true,
+          reconciliationRequired: true,
+          reconciliationNote: true,
           refundAmountApproved: true,
           refundCompletedAt: true,
           transfereeName: true,
@@ -90,19 +97,41 @@ export async function GET(request: Request) {
       return {
         booking,
         cancellationStage,
-        available: ledger.available,
+        available: ledger.courtAvailable,
+        totalAvailable: ledger.available,
+        forfeitedCoachFee: ledger.forfeitedCoachFee,
         received: ledger.received,
         approved: ledger.approved,
         completed: ledger.completed,
         pendingDisbursement: ledger.pending,
-        refunds: ledger.refunds.map((r) => ({
-          id: r.id,
-          amount: r.amount,
-          completedAmount: r.completedAmount,
-          status: r.status,
-          reference: r.reference,
-          txnRef: ledger.payments.find((p) => p.id === r.paymentId)?.txnRef,
-        })),
+        hasLatePayments: ledger.hasLatePayments,
+        latePending: ledger.latePending,
+        refunds: ledger.refunds.map((r) => {
+          const payment = ledger.payments.find((p) => p.id === r.paymentId);
+          const txnRef = payment?.txnRef ?? "";
+          const payload = (payment?.rawPayload ?? {}) as {
+            qrCreatorUserId?: string | null;
+            initiatedBy?: string | null;
+          };
+          const isLatePayment = isLateReceiptTxnRef(txnRef);
+          const payerHint = isLatePayment
+            ? payload.qrCreatorUserId
+              ? "Giao dịch chuyển muộn (mã QR có người tạo tham chiếu — Admin cần đối chiếu sao kê người chuyển thực tế)"
+              : "Giao dịch chuyển muộn — Admin cần đối chiếu sao kê người chuyển thực tế"
+            : payload.initiatedBy
+              ? "Giao dịch nhóm online theo người đã tạo mã thanh toán"
+              : null;
+          return {
+            id: r.id,
+            amount: r.amount,
+            completedAmount: r.completedAmount,
+            status: r.status,
+            reference: r.reference,
+            txnRef,
+            isLatePayment,
+            payerHint,
+          };
+        }),
       };
     });
 
@@ -139,7 +168,9 @@ export async function POST(request: Request) {
             d.amount,
             d.reason,
             d.override || false,
-            d.overrideReason
+            d.overrideReason,
+            new Date(),
+            d.cancelOrigin ? { cancelOrigin: d.cancelOrigin } : undefined,
           )
         : await recordManualRefund(db, actor, d.id, d.amount, d.reason, d.refundId, d.reference);
 

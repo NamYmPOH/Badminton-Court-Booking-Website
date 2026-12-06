@@ -47,7 +47,15 @@ export const groupActionSchema = z.discriminatedUnion("action", [
       reason,
     })
     .strict(),
-  z.object({ action: z.literal("CANCEL"), reason }).strict(),
+  z
+    .object({
+      action: z.literal("CANCEL"),
+      reason,
+      cancelOrigin: z
+        .enum(["CUSTOMER_REQUEST", "VENUE_FAULT", "FORCE_MAJEURE"])
+        .optional(),
+    })
+    .strict(),
   z
     .object({
       action: z.literal("REFUND_DONE"),

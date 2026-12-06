@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requirePaymentUser } from "@/lib/payment-session";
 import { PaymentError, paymentErrorResponse } from "@/lib/sepay";
-import { evaluateCancellationPolicy, analyzeCancellationTime } from "@/lib/cancellation-policy";
+import {
+  analyzeCancellationTime,
+  checkSelfCancellationEligibility,
+  evaluateCancellationPolicy,
+  resolveEffectivePolicyContext,
+} from "@/lib/cancellation-policy";
 import { refundLedger } from "@/services/refund.service";
 
 export const runtime = "nodejs";
@@ -26,7 +31,8 @@ export async function GET(
     const booking = await db.booking.findFirst({
       where: { code: params.code },
       include: {
-        venue: { select: { id: true, name: true, ownerId: true } },
+        venue: { select: { id: true, name: true, ownerId: true, cancelBeforeHours: true } },
+        group: { select: { id: true, policyVersion: true, closedAt: true } },
         items: {
           select: {
             id: true,
@@ -59,15 +65,50 @@ export async function GET(
 
     const now = new Date();
     const timeInfo = analyzeCancellationTime(booking.items, now);
-
-    // Tính tiền thực thu còn có thể hoàn qua sổ hoàn tiền
     const ledger = await refundLedger(db, booking.id);
-    const policy = evaluateCancellationPolicy(booking.items, ledger.available, now);
+    const isPaid =
+      ledger.received > 0 ||
+      ["PAID", "PARTIALLY_PAID", "REFUND_PENDING", "REFUNDED"].includes(booking.paymentStatus);
 
-    const canCancel =
-      ["PENDING_PAYMENT", "CONFIRMED"].includes(booking.status) &&
-      !booking.cancelRequestedAt &&
-      (!timeInfo?.isPastOrStarted || isOwnerOrAdmin);
+    const policyContext = resolveEffectivePolicyContext(booking, booking.group);
+    const eligibility = checkSelfCancellationEligibility({
+      status: booking.status,
+      cancelRequestedAt: booking.cancelRequestedAt,
+      items: booking.items,
+      cancelBeforeHours: booking.venue.cancelBeforeHours,
+      hasPaidMoney: isPaid,
+      isOwnerOrAdmin: !isBooker && isOwnerOrAdmin,
+      now,
+    });
+
+    const canCancel = eligibility.allowed;
+
+    let refundRate: number;
+    let expectedRefundAmount: number;
+    let nonRefundableAmount: number;
+    let calculationSummary: string;
+
+    if (booking.status === "PENDING_PAYMENT" && booking.group) {
+      refundRate = 100;
+      expectedRefundAmount = ledger.courtAvailable;
+      nonRefundableAmount = 0;
+      calculationSummary =
+        "Đơn nhóm chưa xác nhận: Trưởng nhóm chủ động hủy được hoàn 100% tiền sân thực thu hợp lệ sau khi duyệt.";
+    } else {
+      const policy = evaluateCancellationPolicy(booking.items, ledger.courtAvailable, {
+        policyVersion: policyContext.policyVersion,
+        minTierHours: policyContext.minTierHours,
+        customerTier: policyContext.customerTier,
+        now,
+      });
+      refundRate = policy.refundRate;
+      expectedRefundAmount = policy.expectedRefundAmount;
+      nonRefundableAmount = policy.nonRefundableAmount;
+      calculationSummary = policy.calculation.summary;
+    }
+
+    const cannotCancelReason = !canCancel ? eligibility.reason || null : null;
+    const isZeroRefund = canCancel && refundRate === 0 && ledger.courtAvailable > 0;
 
     return NextResponse.json({
       success: true,
@@ -75,7 +116,10 @@ export async function GET(
       venueName: booking.venue.name,
       status: booking.status,
       paymentStatus: booking.paymentStatus,
+      isGroup: Boolean(booking.group),
+      cancelBeforeHours: booking.venue.cancelBeforeHours ?? 6,
       canCancel,
+      cannotCancelReason,
       firstSlotStartsAt: timeInfo?.firstSlotStartsAt.toISOString() || null,
       firstSlotDateStr: timeInfo?.firstSlotDateStr || "",
       firstSlotTimeStr: timeInfo?.firstSlotTimeStr || "",
@@ -83,17 +127,20 @@ export async function GET(
       isPastOrStarted: timeInfo?.isPastOrStarted || false,
       totalReceived: ledger.received,
       previouslyApproved: ledger.approved,
-      availableToRefund: ledger.available,
-      refundRate: policy.refundRate,
-      expectedRefundAmount: policy.expectedRefundAmount,
-      nonRefundableAmount: policy.nonRefundableAmount,
-      policyVersion: policy.policyVersion,
-      calculationSummary: policy.calculation.summary,
-      isZeroRefund: policy.refundRate === 0 && ledger.available > 0,
-      warning:
-        policy.refundRate === 0 && ledger.available > 0
-          ? "CẢNH BÁO: Đơn hủy dưới 6 giờ trước giờ chơi sẽ có mức hoàn dự kiến là 0% theo quy định."
-          : null,
+      forfeitedCoachFee: ledger.forfeitedCoachFee,
+      availableToRefund: ledger.courtAvailable,
+      totalAvailable: ledger.available,
+      refundRate,
+      expectedRefundAmount,
+      nonRefundableAmount,
+      policyVersion: policyContext.policyVersion,
+      customerTier: policyContext.customerTier,
+      refundTierCutoffHours: policyContext.minTierHours,
+      calculationSummary,
+      isZeroRefund,
+      warning: isZeroRefund
+        ? `CẢNH BÁO: Đơn hủy dưới ${policyContext.minTierHours} giờ trước giờ chơi sẽ có mức hoàn dự kiến là 0% theo chính sách áp dụng.`
+        : null,
     });
   } catch (error) {
     return paymentErrorResponse(error);

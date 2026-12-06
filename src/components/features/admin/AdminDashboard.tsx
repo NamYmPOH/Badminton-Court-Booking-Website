@@ -14,6 +14,7 @@ import {
   LayoutDashboard,
   UserCheck,
   Tag,
+  AlertTriangle,
   X,
 } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -29,6 +30,7 @@ const tabs = [
   ["bookings", "Đặt sân", CalendarDays],
   ["payments", "Thanh toán", Wallet],
   ["receipts", "Đối soát SePay", ArrowRightLeft],
+  ["incidents", "Sự cố sân", AlertTriangle],
   ["users", "Tài khoản & quyền", Users],
   ["audit", "Nhật ký", History],
 ] as const;
@@ -48,9 +50,24 @@ type Row = {
   paymentStatus?: string;
   cancelRequestedAt?: string | null;
   cancelApprovedAt?: string | null;
+  cancelOrigin?: string | null;
   cancelExpectedRate?: number | null;
   cancelExpectedAmount?: number | null;
+  reconciliationRequired?: boolean;
+  reconciliationNote?: string | null;
   refundAmountApproved?: number | null;
+  canRecordLateRefund?: boolean;
+  canMatchReceipt?: boolean;
+  bookingStatus?: string | null;
+  bookingPaymentStatus?: string | null;
+  bookingCustomerName?: string | null;
+  venueName?: string | null;
+  incidentType?: string;
+  requestType?: string;
+  description?: string;
+  refundRate?: number | null;
+  refundAmount?: number | null;
+  adminNote?: string | null;
   transfereeName?: string | null;
   transfereePhone?: string | null;
   customerName?: string;
@@ -77,7 +94,16 @@ type Row = {
   venue?: { name: string; paymentMode: string };
   paymentMethod?: string | null;
   owner?: { name: string };
-  booking?: { id: string; code: string; customerName: string; cancelRequestedAt?: string | null; cancelApprovedAt?: string | null };
+  booking?: {
+    id: string;
+    code: string;
+    customerName: string;
+    customerPhone?: string;
+    total?: number;
+    cancelRequestedAt?: string | null;
+    cancelApprovedAt?: string | null;
+    venue?: { id?: string; name: string; forceMajeurePolicy?: Record<string, number> | null };
+  };
   _count?: { courts: number; pricing: number };
   items?: {
     date: string;
@@ -93,6 +119,7 @@ type Action = {
   status?: string;
   role?: string;
   bookingCode?: string;
+  cancelOrigin?: "VENUE_FAULT" | "FORCE_MAJEURE" | "CUSTOMER_REQUEST";
 };
 const labels: Record<string, string> = {
   ACTIVE: "Hoạt động",
@@ -122,15 +149,22 @@ const labels: Record<string, string> = {
   REVIEW_BOOKING_CODE: "Thiếu / sai mã đơn",
   REVIEW_BOOKING_NOT_FOUND: "Không tìm thấy đơn",
   REVIEW_BOOKING_NOT_PENDING: "Đơn không chờ thanh toán",
+  REVIEW_GROUP_CLOSED: "Nhóm đã đóng",
   REVIEW_EXPIRED: "Đơn đã hết hạn",
   REVIEW_AMOUNT_MISMATCH: "Lệch số tiền",
   REVIEW_SLOT_RELEASED: "Đã nhả sân",
   REVIEW_WRONG_ACCOUNT: "Sai tài khoản nhận",
   IGNORED_OUTGOING: "Tiền ra",
   PAID_MANUAL_MATCH: "Đã ghép giao dịch",
+  REFUND_RECORDED_LATE: "Đã ghi nhận chờ hoàn muộn",
   VENUE_STATUS: "Duyệt trạng thái cơ sở",
   USER_ACCESS: "Thay đổi quyền",
   MATCH_RECEIPT: "Ghép giao dịch",
+  RECORD_LATE_PAYMENT_REFUND: "Ghi hoàn tiền chuyển muộn",
+  AUTO_APPROVE_CANCEL: "Tự duyệt hủy sau 24h",
+  AUTO_APPROVE_FLAGGED_RECONCILIATION: "Chuyển đối soát khi tự duyệt",
+  CONFIRM_INCIDENT: "Xác nhận sự cố",
+  CUSTOMER_COACH_CANCEL: "Khách tự hủy riêng HLV",
   CASH_PAID: "Ghi nhận tiền mặt",
   CANCEL: "Hủy đơn",
   CONFIRM: "Xác nhận đơn",
@@ -195,10 +229,11 @@ export default function AdminDashboard() {
     setLoading(true);
     setError("");
     setRows([]);
-    fetch(
-      `/api/admin?${new URLSearchParams({ tab, page: String(page), q: search, pending: String(pending) })}`,
-      { cache: "no-store", signal: abort.signal },
-    )
+    const url =
+      tab === "incidents"
+        ? `/api/admin/incidents${pending ? "?status=PENDING" : ""}`
+        : `/api/admin?${new URLSearchParams({ tab, page: String(page), q: search, pending: String(pending) })}`;
+    fetch(url, { cache: "no-store", signal: abort.signal })
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok)
@@ -206,10 +241,10 @@ export default function AdminDashboard() {
         return data;
       })
       .then((data) => {
-        setActor(data.actor);
-        setRows(data.rows || []);
+        if (data.actor) setActor(data.actor);
+        setRows(tab === "incidents" ? data.incidents || [] : data.rows || []);
         setStats(data.stats || {});
-        setHasMore(data.hasMore || false);
+        setHasMore(Boolean(data.hasMore));
       })
       .catch((e) => {
         if (!abort.signal.aborted) setError(e.message);
@@ -239,11 +274,29 @@ export default function AdminDashboard() {
     setActionError("");
     try {
       const { title, ...body } = action;
-      const response = await fetch("/api/admin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, reason }),
-      });
+      const isIncidentAction = body.action.startsWith("INCIDENT_");
+      const response = await fetch(
+        isIncidentAction ? "/api/admin/incidents" : "/api/admin",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            isIncidentAction
+              ? {
+                  incidentId: body.id,
+                  action: body.action.replace("INCIDENT_", ""),
+                  adminNote: reason,
+                }
+              : {
+                  ...body,
+                  ...(body.action === "RECORD_LATE_PAYMENT_REFUND" && !body.bookingCode
+                    ? { bookingCode: undefined }
+                    : {}),
+                  reason,
+                },
+          ),
+        },
+      );
       const result = await response.json();
       if (!response.ok)
         throw new Error(result.message || "Không thực hiện được thao tác.");
@@ -341,7 +394,7 @@ export default function AdminDashboard() {
             onChange={(e) => setQ(e.target.value)}
           />
           <button className={button}>Tìm kiếm</button>
-          {["venues", "bookings", "receipts", "payments"].includes(tab) && (
+          {["venues", "bookings", "receipts", "payments", "incidents"].includes(tab) && (
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"
@@ -355,6 +408,8 @@ export default function AdminDashboard() {
                 ? "Chờ duyệt hủy / Hoàn tiền"
                 : tab === "receipts"
                   ? "Cần đối soát"
+                  : tab === "incidents"
+                    ? "Chỉ sự cố chờ thẩm định"
                   : tab === "bookings"
                     ? "Chờ thanh toán / Duyệt hủy"
                     : "Chờ duyệt"}
@@ -398,6 +453,7 @@ export default function AdminDashboard() {
                   ["bookings", "Đơn đang xử lý"],
                   ["reviewPayments", "Giao dịch cần đối soát"],
                   ["refundPending", "Đơn chờ hoàn tiền"],
+                  ["reconciliationCount", "Cần đối soát hoàn tiền"],
                   ["users", "Tài khoản"],
                 ].map(([key, label]) => (
                   <div
@@ -634,7 +690,12 @@ export default function AdminDashboard() {
                         <Badge value={r.paymentStatus} />
                         {r.cancelRequestedAt && !r.cancelApprovedAt && (
                           <span className="text-xs font-bold text-amber-600 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded">
-                            Chờ duyệt hủy trong 24 giờ ({r.cancelExpectedRate ?? 0}%)
+                            Chờ duyệt hủy · tự duyệt sau 24h ({r.cancelExpectedRate ?? 0}%)
+                          </span>
+                        )}
+                        {r.reconciliationRequired && (
+                          <span className="text-xs font-bold text-rose-700 bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 rounded">
+                            Cần đối soát: {r.reconciliationNote || "Kiểm tra sổ hoàn tiền"}
                           </span>
                         )}
                         {r.cancelApprovedAt && r.refundAmountApproved === 0 && (
@@ -684,6 +745,7 @@ export default function AdminDashboard() {
                             {actionButton("Hủy đơn", {
                               action: "CANCEL",
                               id: r.id,
+                              cancelOrigin: "VENUE_FAULT",
                             })}
                           </>
                         )}
@@ -705,6 +767,7 @@ export default function AdminDashboard() {
                           {actionButton("Hủy đơn", {
                             action: "CANCEL",
                             id: r.id,
+                            cancelOrigin: "VENUE_FAULT",
                           })}
                         </>
                       )}
@@ -755,20 +818,64 @@ export default function AdminDashboard() {
                         <p className="mt-2 break-words text-sm">{r.content}</p>
                         <p className="text-xs text-muted">
                           Mã đơn: {r.bookingCode || "Chưa xác định"}
+                          {r.bookingStatus ? ` · Trạng thái đơn: ${labels[r.bookingStatus] || r.bookingStatus}` : ""}
+                          {r.venueName ? ` · ${r.venueName}` : ""}
                         </p>
                       </div>
                       <Badge value={r.result} />
                     </div>
                     {r.result?.startsWith("REVIEW_") && (
-                      <div className="mt-4">
-                        {actionButton("Ghép với đơn đặt sân", {
-                          action: "MATCH_RECEIPT",
-                          id: r.id,
-                          bookingCode: r.bookingCode || "",
-                        })}
+                      <div className="mt-4 flex flex-wrap gap-2">
+                        {(r.canMatchReceipt ?? !["REVIEW_EXPIRED", "REVIEW_GROUP_CLOSED"].includes(r.result)) &&
+                          actionButton("Ghép với đơn đặt sân", {
+                            action: "MATCH_RECEIPT",
+                            id: r.id,
+                            bookingCode: r.bookingCode || "",
+                          })}
+                        {r.canRecordLateRefund &&
+                          actionButton("Ghi nhận chờ hoàn tiền muộn", {
+                            action: "RECORD_LATE_PAYMENT_REFUND",
+                            id: r.id,
+                            bookingCode: r.bookingCode || "",
+                          })}
                       </div>
                     )}
                   </>
+                )}
+                {tab === "incidents" && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap justify-between gap-3">
+                      <div>
+                        <h2 className="font-bold">
+                          #{r.booking?.code} · {r.booking?.customerName} ({r.incidentType} · {r.requestType})
+                        </h2>
+                        <p className="text-xs text-muted">
+                          {r.booking?.venue?.name} · {date(r.createdAt)}
+                        </p>
+                      </div>
+                      <Badge value={r.status} />
+                    </div>
+                    <p className="text-sm">{r.description}</p>
+                    {r.adminNote && (
+                      <p className="text-xs text-muted">Ghi chú thẩm định: {r.adminNote}</p>
+                    )}
+                    {r.status === "PENDING" && (
+                      <div className="flex flex-wrap gap-2 pt-2">
+                        {actionButton("Xác nhận sự cố", {
+                          action: "INCIDENT_APPROVE",
+                          id: r.id,
+                        })}
+                        {actionButton("Chuyển xử lý thủ công", {
+                          action: "INCIDENT_MANUAL_REVIEW",
+                          id: r.id,
+                        })}
+                        {actionButton("Từ chối sự cố", {
+                          action: "INCIDENT_REJECT",
+                          id: r.id,
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
                 {tab === "users" && (
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -907,23 +1014,30 @@ export default function AdminDashboard() {
                   </p>
                 </>
               )}
-              {action?.action === "MATCH_RECEIPT" && (
-                <label className="block text-sm">
-                  Mã đơn nhận thanh toán
-                  <input
-                    required
-                    pattern="DATSAN[0-9]{1,10}"
-                    placeholder="DATSAN1234567890"
-                    className={`${field} mt-1`}
-                    value={action.bookingCode}
-                    onChange={(e) =>
-                      setAction({
-                        ...action,
-                        bookingCode: e.target.value.toUpperCase(),
-                      })
-                    }
-                  />
-                </label>
+              {(action?.action === "MATCH_RECEIPT" || action?.action === "RECORD_LATE_PAYMENT_REFUND") && (
+                <div className="space-y-2">
+                  {action.action === "RECORD_LATE_PAYMENT_REFUND" && (
+                    <p className="text-xs text-amber-700 bg-amber-50 p-2.5 rounded border border-amber-200">
+                      Hệ thống sẽ tạo khoản chờ hoàn tiền riêng cho giao dịch chuyển muộn này (không tính vào doanh thu). Hãy đối chiếu sao kê người chuyển khoản thực tế trước khi chi hoàn.
+                    </p>
+                  )}
+                  <label className="block text-sm">
+                    {action.action === "MATCH_RECEIPT" ? "Mã đơn nhận thanh toán" : "Mã đơn liên quan"}
+                    <input
+                      required
+                      pattern="DATSAN[0-9]{1,10}"
+                      placeholder="DATSAN1234567890"
+                      className={`${field} mt-1`}
+                      value={action.bookingCode || ""}
+                      onChange={(e) =>
+                        setAction({
+                          ...action,
+                          bookingCode: e.target.value.toUpperCase(),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
               )}
               {action?.action === "CASH_PAID" && (
                 <p className="text-sm text-amber-600">
@@ -931,10 +1045,28 @@ export default function AdminDashboard() {
                 </p>
               )}
               {action?.action === "CANCEL" && (
-                <p className="text-sm text-amber-600">
-                  Đơn sẽ bị hủy và nhả sân. Nếu đã thanh toán, đơn chuyển sang
-                  chờ hoàn tiền.
-                </p>
+                <div className="space-y-2">
+                  <label className="block text-sm">
+                    Nguyên nhân hủy
+                    <select
+                      className={`${field} mt-1`}
+                      value={action.cancelOrigin || "VENUE_FAULT"}
+                      onChange={(e) =>
+                        setAction({
+                          ...action,
+                          cancelOrigin: e.target.value as Action["cancelOrigin"],
+                        })
+                      }
+                    >
+                      <option value="VENUE_FAULT">Từ phía cơ sở / sân lỗi (Hoàn 100% tiền sân hợp lệ)</option>
+                      <option value="FORCE_MAJEURE">Bất khả kháng (Hoàn 100% tiền sân hợp lệ)</option>
+                      <option value="CUSTOMER_REQUEST">Theo yêu cầu khách (Áp dụng tỷ lệ hoàn theo mốc giờ)</option>
+                    </select>
+                  </label>
+                  <p className="text-xs text-amber-600">
+                    Đơn sẽ hủy và nhả sân ngay. Không hoàn lại phí hủy HLV đã khấu trừ trước đó.
+                  </p>
+                </div>
               )}
               <label className="block text-sm">
                 Lý do / ghi chú

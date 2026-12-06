@@ -17,6 +17,7 @@ import {
   type CoachVenueApproval,
 } from "../lib/coach-policy";
 import { operatorVenueScope } from "../lib/venue-operations";
+import { evaluateCustomerCoachCancellation } from "../lib/cancellation-policy";
 import { refundLedger, reserveRefund } from "./refund.service";
 import { serializable } from "./sepay.service";
 import { completeBookingSettlement } from "./settlement.service";
@@ -653,6 +654,10 @@ export async function getMyCoachBookings(
     status: b.status,
     cancelledAt: b.cancelledAt?.toISOString() || null,
     cancelReason: b.cancelReason,
+    cancelledBy: (b as { cancelledBy?: string | null }).cancelledBy ?? null,
+    cancelPolicyRate: (b as { cancelPolicyRate?: number | null }).cancelPolicyRate ?? null,
+    refundAmount: (b as { refundAmount?: number }).refundAmount ?? 0,
+    forfeitedFee: (b as { forfeitedFee?: number }).forfeitedFee ?? 0,
     createdAt: b.createdAt.toISOString(),
   }));
 }
@@ -676,7 +681,12 @@ export async function cancelCoachBookingByCoach(
       throw new PaymentError(404, "Không tìm thấy buổi dạy hoặc bạn không có quyền thao tác.");
     }
     if (coachBooking.status === "CANCELLED") {
-      return { success: true, refundedFee: coachBooking.fee, alreadyCancelled: true };
+      return {
+        success: true,
+        refundedFee: coachBooking.fee,
+        refundAmount: (coachBooking as { refundAmount?: number }).refundAmount ?? 0,
+        alreadyCancelled: true,
+      };
     }
     const booking = coachBooking.bookingItem.booking;
     const now = new Date();
@@ -698,11 +708,34 @@ export async function cancelCoachBookingByCoach(
     }
     const nextTotal = booking.total - refundedFee;
     const refundAmount = Math.max(0, ledger.available - nextTotal);
-    if (refundAmount > refundedFee) throw new PaymentError(409, "Đơn có tiền thu dư cần đối soát trước khi hủy HLV.");
+    if (refundAmount > refundedFee || refundAmount > ledger.courtAvailable) {
+      throw new PaymentError(409, "Đơn có tiền thu dư hoặc phí không khớp cần đối soát trước khi hủy HLV.");
+    }
     const after = await reserveRefund(tx, booking.id, refundAmount, `Hủy HLV ${coachBooking.id}: ${cleanReason}`);
-    await tx.coachBooking.update({ where: { id: coachBooking.id }, data: {
-      status: "CANCELLED", cancelledAt: now, cancelReason: cleanReason, expiresAt: null,
-    } });
+    const coachCancelSummary =
+      `HLV chủ động hủy trước giờ dạy: Bỏ 100% phí HLV (${refundedFee.toLocaleString("vi-VN")}đ), sân vẫn giữ nguyên.`;
+    await tx.coachBooking.update({
+      where: { id: coachBooking.id },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: now,
+        cancelReason: cleanReason,
+        cancelledBy: "COACH",
+        cancelPolicyRate: 100,
+        refundAmount,
+        forfeitedFee: 0,
+        cancelCalculation: {
+          cancelledBy: "COACH",
+          refundRate: 100,
+          coachFee: refundedFee,
+          refundAmount,
+          forfeitedFee: 0,
+          nextTotal,
+          summary: coachCancelSummary,
+        },
+        expiresAt: null,
+      },
+    });
     await tx.booking.update({ where: { id: booking.id }, data: {
       subtotal: booking.subtotal - refundedFee, total: nextTotal,
       refundAmountApproved: after.approved,
@@ -760,5 +793,396 @@ export async function cancelCoachBookingByCoach(
       body: `Phí HLV ${refundedFee.toLocaleString("vi-VN")}đ đã được bỏ khỏi đơn ${booking.code}. Số tiền chờ hoàn: ${refundAmount.toLocaleString("vi-VN")}đ. Sân vẫn được giữ nguyên.`,
     } });
     return { success: true, refundedFee, refundAmount };
+  });
+}
+
+async function resolveTargetCoachBooking(
+  database: PrismaClient | Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0],
+  userId: string,
+  bookingCode: string,
+  coachBookingId?: string
+) {
+  const booking = await database.booking.findUnique({
+    where: { code: bookingCode },
+    include: {
+      items: {
+        include: {
+          coachBooking: {
+            include: {
+              coach: {
+                select: {
+                  id: true,
+                  userId: true,
+                  user: { select: { name: true } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  });
+  if (!booking) {
+    throw new PaymentError(404, "Không tìm thấy đơn đặt sân.");
+  }
+  if (booking.userId !== userId) {
+    throw new PaymentError(403, "Chỉ chủ đơn đặt sân mới có thể thao tác hủy HLV.");
+  }
+
+  const allCoachBookings = booking.items.flatMap((i) =>
+    i.coachBooking ? [i.coachBooking] : []
+  );
+  if (allCoachBookings.length === 0) {
+    throw new PaymentError(404, "Đơn này không kèm buổi huấn luyện viên.");
+  }
+
+  const target = coachBookingId
+    ? allCoachBookings.find((cb) => cb.id === coachBookingId)
+    : allCoachBookings.find((cb) => cb.status !== "CANCELLED") ?? allCoachBookings[0];
+
+  if (!target) {
+    throw new PaymentError(404, "Không tìm thấy buổi huấn luyện viên tương ứng trong đơn.");
+  }
+
+  return { booking, coachBooking: target };
+}
+
+export async function previewCustomerCoachCancellation(
+  database: PrismaClient = db,
+  userId: string,
+  bookingCode: string,
+  coachBookingId?: string
+) {
+  const now = new Date();
+  const { booking, coachBooking } = await resolveTargetCoachBooking(
+    database,
+    userId,
+    bookingCode,
+    coachBookingId
+  );
+
+  const ledger = await refundLedger(database, booking.id);
+  const evalResult = evaluateCustomerCoachCancellation(
+    coachBooking.startsAt,
+    coachBooking.fee,
+    now
+  );
+
+  let canCancel = true;
+  let cannotCancelReason: string | null = null;
+
+  if (coachBooking.status === "CANCELLED") {
+    canCancel = false;
+    cannotCancelReason = "Buổi huấn luyện viên này đã được hủy trước đó.";
+  } else if (booking.status !== "CONFIRMED" || booking.paymentStatus !== "PAID") {
+    canCancel = false;
+    cannotCancelReason =
+      "Chức năng tự hủy riêng HLV chỉ áp dụng cho đơn đã xác nhận và đã thanh toán đủ.";
+  } else if (booking.cancelRequestedAt && !booking.cancelApprovedAt) {
+    canCancel = false;
+    cannotCancelReason = "Đơn đang có yêu cầu hủy toàn bộ chờ duyệt.";
+  } else if (evalResult.isPastOrStarted) {
+    canCancel = false;
+    cannotCancelReason = evalResult.calculation.summary;
+  } else if (ledger.available < booking.total) {
+    canCancel = false;
+    cannotCancelReason =
+      "Số tiền thực thu chưa khớp tổng đơn, vui lòng liên hệ hỗ trợ để đối soát trước khi hủy HLV.";
+  } else if (evalResult.expectedRefundAmount > ledger.courtAvailable) {
+    canCancel = false;
+    cannotCancelReason =
+      "Khoản hoàn dự kiến vượt số tiền hợp lệ còn lại, cần đối soát thủ công.";
+  }
+
+  const courtRemainingAmount = Math.max(
+    0,
+    ledger.courtAvailable - evalResult.expectedRefundAmount - evalResult.forfeitedFee
+  );
+
+  return {
+    bookingId: booking.id,
+    bookingCode: booking.code,
+    coachBookingId: coachBooking.id,
+    coachName: coachBooking.coach.user.name,
+    coachStatus: coachBooking.status,
+    startsAt: coachBooking.startsAt.toISOString(),
+    endsAt: coachBooking.endsAt.toISOString(),
+    hoursRemaining: evalResult.diffHours,
+    isPastOrStarted: evalResult.isPastOrStarted,
+    canCancel,
+    cannotCancelReason,
+    policyVersion: evalResult.policyVersion,
+    refundRate: evalResult.refundRate,
+    coachFee: coachBooking.fee,
+    expectedRefundAmount: evalResult.expectedRefundAmount,
+    forfeitedFee: evalResult.forfeitedFee,
+    courtRemainingAmount,
+    courtStatusLabel: "Sân vẫn được giữ nguyên",
+    summary: evalResult.calculation.summary,
+    calculation: evalResult.calculation,
+  };
+}
+
+export async function cancelCoachBookingByCustomer(
+  database: PrismaClient = db,
+  userId: string,
+  bookingCode: string,
+  reason: string,
+  coachBookingId?: string
+) {
+  const cleanReason = reason?.trim();
+  if (!cleanReason || cleanReason.length < 5 || cleanReason.length > 500) {
+    throw new PaymentError(400, "Lý do hủy cần từ 5 đến 500 ký tự.");
+  }
+
+  return serializable(database, async (tx) => {
+    const actor = await tx.user.findUnique({
+      where: { id: userId },
+      select: { id: true, status: true, name: true },
+    });
+    if (!actor || actor.status !== "ACTIVE") {
+      throw new PaymentError(403, "Tài khoản không hoạt động.");
+    }
+
+    const { booking, coachBooking } = await resolveTargetCoachBooking(
+      tx,
+      userId,
+      bookingCode,
+      coachBookingId
+    );
+
+    if (coachBooking.status === "CANCELLED") {
+      if ((coachBooking as { cancelledBy?: string | null }).cancelledBy === "CUSTOMER") {
+        return {
+          success: true,
+          alreadyCancelled: true,
+          coachBookingId: coachBooking.id,
+          refundRate: (coachBooking as { cancelPolicyRate?: number | null }).cancelPolicyRate ?? 0,
+          coachFee: coachBooking.fee,
+          refundAmount: (coachBooking as { refundAmount?: number }).refundAmount ?? 0,
+          forfeitedFee: (coachBooking as { forfeitedFee?: number }).forfeitedFee ?? 0,
+          courtKept: true,
+          message: "Buổi huấn luyện viên đã được hủy trước đó. Sân vẫn được giữ nguyên.",
+        };
+      }
+      throw new PaymentError(409, "Buổi huấn luyện viên này đã được hủy trước đó.");
+    }
+
+    if (booking.status !== "CONFIRMED" || booking.paymentStatus !== "PAID") {
+      throw new PaymentError(
+        409,
+        "Chức năng tự hủy riêng HLV chỉ áp dụng cho đơn đã xác nhận và đã thanh toán đủ."
+      );
+    }
+    if (booking.cancelRequestedAt && !booking.cancelApprovedAt) {
+      throw new PaymentError(409, "Đơn đang có yêu cầu hủy toàn bộ chờ duyệt.");
+    }
+
+    const now = new Date();
+    const evalResult = evaluateCustomerCoachCancellation(
+      coachBooking.startsAt,
+      coachBooking.fee,
+      now
+    );
+    if (evalResult.isPastOrStarted) {
+      throw new PaymentError(409, "Buổi dạy đã bắt đầu hoặc qua giờ, không thể hủy riêng HLV.");
+    }
+
+    const ledger = await refundLedger(tx, booking.id);
+    if (ledger.available < booking.total) {
+      throw new PaymentError(
+        409,
+        "Tiền thực thu không khớp tổng đơn đã thanh toán. Cần đối soát trước khi hủy HLV."
+      );
+    }
+
+    const coachFee = coachBooking.fee;
+    if (!Number.isSafeInteger(coachFee) || coachFee < 0 || coachFee > booking.total || coachFee > booking.subtotal) {
+      throw new PaymentError(409, "Phí HLV không khớp tổng đơn, cần đối soát.");
+    }
+
+    const refundAmount = evalResult.expectedRefundAmount;
+    const forfeitedFee = evalResult.forfeitedFee;
+    if (refundAmount > ledger.courtAvailable) {
+      throw new PaymentError(
+        409,
+        "Khoản hoàn phí HLV vượt số tiền hợp lệ còn lại, cần đối soát thủ công."
+      );
+    }
+
+    const nextTotal = booking.total - refundAmount;
+    const nextSubtotal = booking.subtotal - refundAmount;
+
+    const after =
+      refundAmount > 0
+        ? await reserveRefund(
+            tx,
+            booking.id,
+            refundAmount,
+            `Khách tự hủy HLV ${coachBooking.id} (${evalResult.refundRate}%): ${cleanReason}`
+          )
+        : ledger;
+
+    await tx.coachBooking.update({
+      where: { id: coachBooking.id },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: now,
+        cancelReason: cleanReason,
+        cancelledBy: "CUSTOMER",
+        cancelPolicyRate: evalResult.refundRate,
+        refundAmount,
+        forfeitedFee,
+        cancelCalculation: evalResult.calculation,
+        expiresAt: null,
+      },
+    });
+
+    const priceLine = await tx.bookingPriceLine.findFirst({
+      where: {
+        bookingId: booking.id,
+        type: "COACH",
+        beneficiaryId: coachBooking.coachId,
+        amount: coachFee,
+      },
+      orderBy: { id: "asc" },
+    });
+    if (!priceLine && coachFee > 0) {
+      throw new PaymentError(409, "Không tìm thấy dòng phí HLV tương ứng. Cần đối soát trước khi hủy.");
+    }
+    if (priceLine) {
+      await tx.bookingPriceLine.deleteMany({ where: { id: priceLine.id } });
+    }
+    if (forfeitedFee > 0) {
+      await tx.bookingPriceLine.create({
+        data: {
+          bookingId: booking.id,
+          type: "COACH_CANCEL_FEE",
+          label: `Phí hủy HLV không hoàn (${100 - evalResult.refundRate}%)`,
+          amount: forfeitedFee,
+          beneficiaryId: coachBooking.coachId,
+        },
+      });
+    }
+
+    await tx.booking.update({
+      where: { id: booking.id },
+      data: {
+        subtotal: nextSubtotal,
+        total: nextTotal,
+        refundAmountApproved: after.approved,
+        refundCompletedAt: after.pending > 0 ? null : booking.refundCompletedAt,
+        refundCompletedById: after.pending > 0 ? null : booking.refundCompletedById,
+      },
+    });
+
+    // Đồng bộ lại phần chia nhóm nếu đơn đã xác nhận có chia nhóm thanh toán.
+    const group = await tx.bookingGroup.findUnique({
+      where: { bookingId: booking.id },
+      include: { shares: { orderBy: { position: "asc" } } },
+    });
+    if (group) {
+      const paidShares = group.shares.filter((s) => s.paymentId);
+      const unpaidShares = group.shares.filter((s) => !s.paymentId);
+      let retained = 0;
+      for (const payment of after.receipts) {
+        if (payment.txnRef.startsWith("LATE-SEPAY-")) continue;
+        const shares = paidShares.filter((s) => s.paymentId === payment.id);
+        const net = payment.amount - (payment.groupRefund?.amount || 0);
+        if (net > 0 && !shares.length) {
+          throw new PaymentError(409, "Chứng từ thu không khớp thành viên nhóm.");
+        }
+        let rest = net;
+        let weight = shares.reduce((sum, s) => sum + s.amount, 0);
+        for (let i = 0; i < shares.length; i++) {
+          const share = shares[i];
+          const amount =
+            i === shares.length - 1
+              ? rest
+              : weight > 0
+              ? Number((BigInt(rest) * BigInt(share.amount)) / BigInt(weight))
+              : 0;
+          await tx.groupShare.update({
+            where: { id: share.id },
+            data: { amount, currentIntentId: null },
+          });
+          rest -= amount;
+          weight -= share.amount;
+        }
+        retained += net;
+      }
+      const due = nextTotal - retained;
+      if (due < 0 || (due > 0 && !unpaidShares.length)) {
+        throw new PaymentError(409, "Bảng chia tiền nhóm không khớp số tiền sau hủy HLV.");
+      }
+      for (let i = 0; i < unpaidShares.length; i++) {
+        const amount =
+          Math.floor(due / unpaidShares.length) +
+          (i < due % unpaidShares.length ? 1 : 0);
+        await tx.groupShare.update({
+          where: { id: unpaidShares[i].id },
+          data: { amount, currentIntentId: null, cashRequested: false },
+        });
+      }
+      await tx.groupPaymentIntent.updateMany({
+        where: { groupId: group.id, status: "OPEN" },
+        data: { status: "CLOSED" },
+      });
+    }
+
+    await tx.adminAudit.create({
+      data: {
+        actorId: userId,
+        actorName: actor.name || "Khách hàng",
+        action: "CUSTOMER_COACH_CANCEL",
+        entityId: booking.id,
+        reason: cleanReason,
+        details: {
+          coachBookingId: coachBooking.id,
+          refundRate: evalResult.refundRate,
+          coachFee,
+          refundAmount,
+          forfeitedFee,
+          nextTotal,
+        },
+      },
+    });
+
+    await tx.notification.create({
+      data: {
+        userId: coachBooking.coach.userId,
+        type: "BOOKING_CANCELLED",
+        title: "Khách đã hủy buổi huấn luyện",
+        body: `Khách đã hủy buổi dạy trong đơn ${booking.code}. Lịch của bạn đã được giải phóng.`,
+      },
+    });
+
+    await tx.notification.create({
+      data: {
+        userId,
+        type: "BOOKING_CANCELLED",
+        title: "Đã hủy riêng huấn luyện viên",
+        body:
+          refundAmount > 0
+            ? `Sân của đơn ${booking.code} vẫn được giữ nguyên. Chờ hoàn ${refundAmount.toLocaleString("vi-VN")}đ phí HLV${forfeitedFee > 0 ? `, phí hủy HLV ${forfeitedFee.toLocaleString("vi-VN")}đ` : ""}.`
+            : `Sân của đơn ${booking.code} vẫn được giữ nguyên. Buổi HLV đã được hủy (hoàn 0đ${forfeitedFee > 0 ? `, phí hủy ${forfeitedFee.toLocaleString("vi-VN")}đ` : ""}).`,
+      },
+    });
+
+    return {
+      success: true,
+      alreadyCancelled: false,
+      coachBookingId: coachBooking.id,
+      refundRate: evalResult.refundRate,
+      coachFee,
+      refundAmount,
+      forfeitedFee,
+      courtKept: true,
+      nextTotal,
+      message:
+        refundAmount > 0
+          ? `Đã hủy HLV · Chờ hoàn ${refundAmount.toLocaleString("vi-VN")}đ`
+          : "Đã hủy HLV · Sân vẫn được giữ",
+    };
   });
 }

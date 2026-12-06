@@ -7,12 +7,18 @@ import { formatVND } from "@/lib/utils";
 interface CancellationPreviewData {
   bookingCode: string;
   venueName: string;
+  isGroup?: boolean;
+  cancelBeforeHours?: number;
+  policyVersion?: string;
+  customerTier?: string;
+  refundTierCutoffHours?: number;
   firstSlotStartsAt: string | null;
   firstSlotDateStr: string;
   firstSlotTimeStr: string;
   hoursRemaining: number;
   isPastOrStarted: boolean;
   totalReceived: number;
+  forfeitedCoachFee?: number;
   availableToRefund: number;
   refundRate: number;
   expectedRefundAmount: number;
@@ -21,6 +27,7 @@ interface CancellationPreviewData {
   isZeroRefund: boolean;
   warning: string | null;
   canCancel: boolean;
+  cannotCancelReason?: string | null;
 }
 
 interface CancelBookingNoticeModalProps {
@@ -139,7 +146,7 @@ export function CancelBookingNoticeModal({
       setRequiresApproval(needsApproval);
       setSuccessMessage(
         needsApproval
-          ? "Đơn đã chuyển sang Đã hủy / Hết hạn. Yêu cầu hủy và hoàn tiền sẽ được xem xét và xử lý trong 24 giờ."
+          ? "Đơn đã chuyển sang Đã hủy và nhả sân. Yêu cầu sẽ được xem xét trong 24 giờ và đủ điều kiện tự duyệt ở kỳ xử lý tự động kế tiếp sau 24 giờ; tiền hoàn được chi sau khi duyệt."
           : "Đơn đặt sân đã được hủy thành công."
       );
       onCancelled?.();
@@ -220,7 +227,7 @@ export function CancelBookingNoticeModal({
               />
               <div>
                 <p className="font-bold text-sm mb-1">
-                  {requiresApproval ? "Chờ duyệt hủy trong 24 giờ" : "Hủy lịch thành công"}
+                  {requiresApproval ? "Chờ duyệt hủy · Tự duyệt sau 24h ở kỳ chạy kế tiếp" : "Hủy lịch thành công"}
                 </p>
                 <p className="leading-relaxed">{successMessage}</p>
                 {requiresApproval && (
@@ -262,8 +269,22 @@ export function CancelBookingNoticeModal({
 
                 <div className="flex items-center justify-between border-b border-border/60 pb-2">
                   <span className="text-muted">Thời gian còn lại:</span>
-                  <span className={`font-semibold ${preview.hoursRemaining >= 24 ? "text-emerald-600" : preview.hoursRemaining >= 6 ? "text-amber-600" : "text-rose-600"}`}>
+                  <span className={`font-semibold ${preview.hoursRemaining >= 24 ? "text-emerald-600" : preview.hoursRemaining >= (preview.refundTierCutoffHours ?? 6) ? "text-amber-600" : "text-rose-600"}`}>
                     {preview.hoursRemaining > 0 ? `Còn ${preview.hoursRemaining} giờ` : "Đã qua giờ chơi"}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between border-b border-border/60 pb-2">
+                  <span className="text-muted">Chính sách áp dụng:</span>
+                  <span className="font-semibold text-ink">
+                    {preview.policyVersion === "2026-v1-group"
+                      ? "Nhóm cũ (24/12h)"
+                      : preview.customerTier === "MEMBER"
+                      ? `Thành viên (${preview.refundTierCutoffHours ?? 4}h)`
+                      : `Vãng lai (${preview.refundTierCutoffHours ?? 6}h)`}
+                    {typeof preview.cancelBeforeHours === "number"
+                      ? ` · Hạn tự hủy: ${preview.cancelBeforeHours}h`
+                      : ""}
                   </span>
                 </div>
 
@@ -274,9 +295,22 @@ export function CancelBookingNoticeModal({
                   </span>
                 </div>
 
+                {(preview.forfeitedCoachFee ?? 0) > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-2 text-[11px] text-amber-900 space-y-1">
+                    <div className="flex justify-between">
+                      <span>Tổng tiền đã thu trên đơn:</span>
+                      <span className="font-semibold">{formatVND(preview.totalReceived)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Phí hủy HLV đã khấu trừ (không hoàn):</span>
+                      <span className="font-semibold text-rose-700">{formatVND(preview.forfeitedCoachFee ?? 0)}</span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2 pt-1 text-[11px]">
                   <div className="rounded bg-surface p-2 border border-border/70">
-                    <div className="text-muted">Tiền đã thu hợp lệ</div>
+                    <div className="text-muted">Tiền sân xét hoàn</div>
                     <div className="font-bold text-ink mt-0.5">{formatVND(preview.availableToRefund)}</div>
                   </div>
                   <div className="rounded bg-surface p-2 border border-border/70">
@@ -287,19 +321,33 @@ export function CancelBookingNoticeModal({
 
                 {preview.nonRefundableAmount > 0 && (
                   <div className="text-[11px] text-muted flex justify-between px-1">
-                    <span>Phần không được hoàn:</span>
+                    <span>Phần tiền sân không được hoàn:</span>
                     <span className="font-semibold text-rose-600">{formatVND(preview.nonRefundableAmount)}</span>
                   </div>
                 )}
 
+                {!preview.canCancel && (
+                  <div className="rounded-lg bg-rose-50 p-2.5 text-rose-800 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 flex items-start gap-2 text-[11px]">
+                    <AlertTriangle size={15} className="shrink-0 text-rose-600 mt-0.5" />
+                    <div>
+                      <p className="font-bold">Không thể tự hủy online</p>
+                      <p className="mt-0.5">
+                        {preview.cannotCancelReason ||
+                          `Đơn đã quá thời hạn tự hủy tối thiểu (${preview.cancelBeforeHours ?? 6} giờ) trước giờ chơi. Vui lòng liên hệ cơ sở để được hỗ trợ.`}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {/* Cảnh báo rõ khi tỷ lệ hoàn là 0% */}
-                {preview.isZeroRefund && (
+                {preview.canCancel && preview.isZeroRefund && (
                   <div className="rounded-lg bg-rose-50 p-2.5 text-rose-800 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 flex items-start gap-2 text-[11px]">
                     <AlertTriangle size={15} className="shrink-0 text-rose-600 mt-0.5" />
                     <div>
                       <p className="font-bold">Mức hoàn dự kiến là 0%</p>
                       <p className="mt-0.5">
-                        Do thời gian gửi yêu cầu dưới 6 giờ trước giờ chơi, theo quy định bạn sẽ không nhận được khoản hoàn tiền cho đơn này.
+                        {preview.warning ||
+                          `Do thời gian gửi yêu cầu dưới ${preview.refundTierCutoffHours ?? 6} giờ trước giờ chơi, theo quy định bạn sẽ không nhận được khoản hoàn tiền cho đơn này.`}
                       </p>
                     </div>
                   </div>
@@ -307,24 +355,26 @@ export function CancelBookingNoticeModal({
               </div>
             )}
 
-            <div>
-              <label htmlFor="cancel-reason-input" className="block text-xs font-semibold text-ink mb-1">
-                Lý do hủy đơn * (ít nhất 5 ký tự)
-              </label>
-              <textarea
-                id="cancel-reason-input"
-                ref={textareaRef}
-                required
-                minLength={5}
-                maxLength={500}
-                rows={3}
-                placeholder="Ghi rõ lý do bạn muốn hủy đơn đặt sân này..."
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                disabled={busy}
-                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-ink focus:border-court-500 disabled:opacity-50"
-              />
-            </div>
+            {(!preview || preview.canCancel) && (
+              <div>
+                <label htmlFor="cancel-reason-input" className="block text-xs font-semibold text-ink mb-1">
+                  Lý do hủy đơn * (ít nhất 5 ký tự)
+                </label>
+                <textarea
+                  id="cancel-reason-input"
+                  ref={textareaRef}
+                  required
+                  minLength={5}
+                  maxLength={500}
+                  rows={3}
+                  placeholder="Ghi rõ lý do bạn muốn hủy đơn đặt sân này..."
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  disabled={busy}
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-ink focus:border-court-500 disabled:opacity-50"
+                />
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -333,15 +383,17 @@ export function CancelBookingNoticeModal({
                 onClick={handleCloseModal}
                 className="rounded-control border border-border px-4 py-2 text-xs font-semibold text-muted hover:bg-court-50"
               >
-                Giữ lại đơn
+                {preview && !preview.canCancel ? "Đóng" : "Giữ lại đơn"}
               </button>
-              <button
-                type="submit"
-                disabled={busy || reason.trim().length < 5}
-                className="rounded-control bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
-              >
-                {busy ? "Đang gửi yêu cầu…" : "Xác nhận hủy đơn"}
-              </button>
+              {(!preview || preview.canCancel) && (
+                <button
+                  type="submit"
+                  disabled={busy || reason.trim().length < 5}
+                  className="rounded-control bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  {busy ? "Đang gửi yêu cầu…" : "Xác nhận hủy đơn"}
+                </button>
+              )}
             </div>
           </form>
         )}

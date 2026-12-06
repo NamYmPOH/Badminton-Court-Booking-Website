@@ -16,9 +16,21 @@ interface RefundModalProps {
     totalPaid: number;
     cancelRequestedAt?: string | null;
     cancelApprovedAt?: string | null;
+    cancelOrigin?: string | null;
+    cancelExpectedRate?: number | null;
+    cancelExpectedAmount?: number | null;
+    forfeitedCoachFee?: number;
+    totalAvailable?: number;
     refundAmountApproved?: number | null;
     refundAvailable: number;
-    refunds: Array<{ id: string; remaining: number; txnRef: string; provider: string }>;
+    refunds: Array<{
+      id: string;
+      remaining: number;
+      txnRef: string;
+      provider: string;
+      isLatePayment?: boolean;
+      payerHint?: string | null;
+    }>;
   } | null;
   mode: "APPROVE" | "RECORD";
   onSuccess: () => void;
@@ -36,7 +48,11 @@ export default function RefundModal({
   const [reference, setReference] = useState("");
   const [amount, setAmount] = useState<number>(() => {
     if (!booking) return 0;
-    if (mode === "APPROVE") return booking.refundAvailable;
+    if (mode === "APPROVE") {
+      return typeof booking.cancelExpectedAmount === "number"
+        ? Math.min(booking.cancelExpectedAmount, booking.refundAvailable)
+        : booking.refundAvailable;
+    }
     return pendingRefunds[0]?.remaining || 0;
   });
   const [reason, setReason] = useState(
@@ -117,9 +133,23 @@ export default function RefundModal({
               <AlertTriangle size={14} /> Quy trình hoàn tiền 2 bước
             </div>
             {mode === "APPROVE" ? (
-              <p>Chỉ OWNER hoặc ADMIN mới có quyền duyệt hủy đơn và quyết định số tiền hoàn lại. Nhân viên không được tự vượt quy trình.</p>
+              <>
+                <p>Chỉ OWNER hoặc ADMIN mới có quyền duyệt hủy đơn và ghi nhận khoản chờ hoàn. Nhân viên không được tự vượt quy trình.</p>
+                {(booking.forfeitedCoachFee ?? 0) > 0 && (
+                  <p className="font-semibold text-rose-700">
+                    Đơn đã khấu trừ phí hủy HLV {formatVND(booking.forfeitedCoachFee ?? 0)} (không hoàn lại). Phần tiền sân tối đa có thể duyệt hoàn: {formatVND(booking.refundAvailable)}.
+                  </p>
+                )}
+              </>
             ) : (
-              <p>“Đã hoàn tiền” là ghi nhận thủ công sau khi nhân viên đã chuyển khoản hoặc trả tiền mặt cho khách. Hệ thống không tự động trừ tiền ngân hàng.</p>
+              <>
+                <p>“Đã hoàn tiền” là ghi nhận thủ công sau khi đã chuyển khoản hoặc trả tiền mặt cho đúng người thực trả. Hệ thống không tự động trừ tiền ngân hàng.</p>
+                {pendingRefunds.find((r) => r.id === refundId)?.payerHint && (
+                  <p className="font-semibold text-amber-900">
+                    {pendingRefunds.find((r) => r.id === refundId)?.payerHint}
+                  </p>
+                )}
+              </>
             )}
           </div>
 

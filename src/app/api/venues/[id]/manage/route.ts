@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requirePaymentUser } from "@/lib/payment-session";
@@ -28,6 +29,16 @@ const pricingRuleItemSchema = z.object({
   fixedPrice: z.number().int().min(0, "Giá cố định không được âm"),
 });
 
+const forceMajeurePolicySchema = z
+  .object({
+    HEAVY_RAIN: z.number().int().min(0).max(100).optional(),
+    POWER_OUTAGE: z.number().int().min(0).max(100).optional(),
+    COURT_MAINTENANCE: z.number().int().min(0).max(100).optional(),
+    SYSTEM_ERROR: z.number().int().min(0).max(100).optional(),
+    OTHER: z.number().int().min(0).max(100).optional(),
+  })
+  .strict();
+
 const updateVenueSchema = z.object({
   name: z.string().trim().min(2, "Tên cơ sở tối thiểu 2 ký tự").max(100),
   description: z.string().trim().max(3000).optional().nullable(),
@@ -50,6 +61,7 @@ const updateVenueSchema = z.object({
   images: z.array(z.string().url("Đường dẫn ảnh không hợp lệ")).max(20).optional(),
   courts: z.array(courtItemSchema).optional(),
   pricingRules: z.array(pricingRuleItemSchema).optional(),
+  forceMajeurePolicy: forceMajeurePolicySchema.optional().nullable(),
 });
 
 interface RouteParams {
@@ -135,6 +147,7 @@ export async function GET(request: Request, { params }: RouteParams) {
         status: venue.status,
         courts: venue.courts,
         pricingRules: venue.pricing,
+        forceMajeurePolicy: (venue.forceMajeurePolicy as Record<string, number> | null) ?? null,
       },
     });
   } catch (error) {
@@ -308,6 +321,14 @@ export async function PATCH(request: Request, { params }: RouteParams) {
           priceFrom: newPriceFrom,
           amenities: cleanAmenities,
           ...(data.images ? { images: data.images } : {}),
+          ...(data.forceMajeurePolicy !== undefined
+            ? {
+                forceMajeurePolicy:
+                  data.forceMajeurePolicy === null
+                    ? Prisma.JsonNull
+                    : (data.forceMajeurePolicy as Prisma.InputJsonValue),
+              }
+            : {}),
         },
       });
 

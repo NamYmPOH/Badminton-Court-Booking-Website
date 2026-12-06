@@ -168,7 +168,7 @@ export default async function VenueDetailPage({ params }: VenueDetailPageProps) 
             <div className="mt-2.5 flex items-start gap-2 text-xs leading-relaxed text-muted">
               <ShieldCheck size={16} className="mt-0.5 shrink-0 text-emerald-600" />
               <span>
-                Miễn phí huỷ lịch trước giờ chơi tối thiểu <strong>{venue.cancelBeforeHours} giờ</strong>. Vui lòng liên hệ trực tiếp ban quản lý cơ sở để được hỗ trợ xác nhận huỷ và đối soát thanh toán.
+                Cho phép tự hủy online trước giờ chơi tối thiểu <strong>{venue.cancelBeforeHours} giờ</strong> (đối với đơn đã xác nhận hoặc đã thanh toán). Tỷ lệ hoàn tiền: từ 24 giờ trở lên hoàn 100%, từ 4 giờ (Thành viên xác thực email) / 6 giờ (Vãng lai) đến dưới 24 giờ hoàn 50%, dưới ngưỡng hoàn 0%.
               </span>
             </div>
           </div>

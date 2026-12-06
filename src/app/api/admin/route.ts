@@ -46,6 +46,7 @@ export async function GET(request: Request) {
         bookings,
         reviewPayments,
         refundPending,
+        reconciliationCount,
         users,
         revenue,
         refundedFromPaidReceipts,
@@ -62,12 +63,30 @@ export async function GET(request: Request) {
         }),
         db.sepayReceipt.count({ where: { result: { startsWith: "REVIEW_" } } }),
         db.booking.count({ where: { OR: [{ paymentStatus: "REFUND_PENDING" }, { payments: { some: { groupRefund: { is: { status: { in: ["PENDING", "REVIEW_REQUIRED"] } } } } } }] } }),
+        db.booking.count({ where: { reconciliationRequired: true } }),
         db.user.count(),
         db.payment.aggregate({
-          where: { status: "PAID", NOT: { txnRef: { startsWith: "REFUND-" } } },
+          where: {
+            status: "PAID",
+            AND: [
+              { NOT: { txnRef: { startsWith: "REFUND-" } } },
+              { NOT: { txnRef: { startsWith: "LATE-SEPAY-" } } },
+            ],
+          },
           _sum: { amount: true },
         }),
-        db.groupRefund.aggregate({ where: { payment: { status: "PAID", NOT: { txnRef: { startsWith: "REFUND-" } } } }, _sum: { completedAmount: true } }),
+        db.groupRefund.aggregate({
+          where: {
+            payment: {
+              status: "PAID",
+              AND: [
+                { NOT: { txnRef: { startsWith: "REFUND-" } } },
+                { NOT: { txnRef: { startsWith: "LATE-SEPAY-" } } },
+              ],
+            },
+          },
+          _sum: { completedAmount: true },
+        }),
       ]);
       return NextResponse.json(
         {
@@ -78,6 +97,7 @@ export async function GET(request: Request) {
             bookings,
             reviewPayments,
             refundPending,
+            reconciliationCount,
             users,
             revenue: (revenue._sum.amount || 0) - (refundedFromPaidReceipts._sum.completedAmount || 0),
           },
@@ -118,6 +138,7 @@ export async function GET(request: Request) {
                     { status: "PENDING_PAYMENT" as const, expiresAt: { gt: new Date() } },
                     { cancelRequestedAt: { not: null }, cancelApprovedAt: null },
                     { paymentStatus: "REFUND_PENDING" as const },
+                    { reconciliationRequired: true },
                   ],
                 },
               ],
@@ -141,11 +162,17 @@ export async function GET(request: Request) {
           paymentStatus: true,
           cancelRequestedAt: true,
           cancelApprovedAt: true,
+          cancelOrigin: true,
           cancelReason: true,
           cancelExpectedRate: true,
           cancelExpectedAmount: true,
           cancelNonRefundable: true,
           cancelCalculation: true,
+          policyVersion: true,
+          customerTier: true,
+          refundTierCutoffHours: true,
+          reconciliationRequired: true,
+          reconciliationNote: true,
           refundAmountApproved: true,
           refundCompletedAt: true,
           transfereeName: true,
@@ -206,17 +233,41 @@ export async function GET(request: Request) {
         },
         orderBy: [{ receivedAt: "desc" }, { transactionId: "asc" }],
       });
+      const codes = Array.from(
+        new Set(receipts.map((r) => r.bookingCode).filter((c): c is string => Boolean(c))),
+      );
+      const relatedBookings = codes.length
+        ? await db.booking.findMany({
+            where: { code: { in: codes } },
+            select: {
+              code: true,
+              status: true,
+              paymentStatus: true,
+              customerName: true,
+              venue: { select: { name: true } },
+            },
+          })
+        : [];
+      const bookingByCode = new Map(relatedBookings.map((b) => [b.code, b]));
+
       rows = receipts.map((r) => {
         const payload = r.payload as Record<string, unknown>;
+        const bookingMeta = r.bookingCode ? bookingByCode.get(r.bookingCode) : undefined;
         return {
           id: r.transactionId,
           bookingCode: r.bookingCode,
+          bookingStatus: bookingMeta?.status ?? null,
+          bookingPaymentStatus: bookingMeta?.paymentStatus ?? null,
+          bookingCustomerName: bookingMeta?.customerName ?? null,
+          venueName: bookingMeta?.venue?.name ?? null,
           result: r.result,
           receivedAt: r.receivedAt,
           amount: payload.transferAmount,
           content: payload.content,
           gateway: payload.gateway,
           accountLast4: String(payload.accountNumber || "").slice(-4),
+          canRecordLateRefund: ["REVIEW_EXPIRED", "REVIEW_GROUP_CLOSED", "REVIEW_BOOKING_NOT_PENDING"].includes(r.result),
+          canMatchReceipt: r.result.startsWith("REVIEW_") && !["REVIEW_EXPIRED", "REVIEW_GROUP_CLOSED"].includes(r.result),
         };
       });
     }

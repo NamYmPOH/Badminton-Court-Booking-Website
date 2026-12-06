@@ -79,6 +79,13 @@ interface Order {
   expiresAt: string | null;
   cancelRequestedAt?: string | null;
   cancelApprovedAt?: string | null;
+  cancelOrigin?: string | null;
+  cancelExpectedRate?: number | null;
+  cancelExpectedAmount?: number | null;
+  forfeitedCoachFee?: number;
+  totalAvailable?: number;
+  reconciliationRequired?: boolean;
+  reconciliationNote?: string | null;
   refundAmountApproved?: number | null;
   refundAvailable: number;
   refundPending: number;
@@ -90,6 +97,8 @@ interface Order {
     remaining: number;
     txnRef: string;
     provider: string;
+    isLatePayment?: boolean;
+    payerHint?: string | null;
   }>;
   refundCompletedAt?: string | null;
   source?: string;
@@ -1277,6 +1286,18 @@ export default function VenueOperationsPage() {
                         </button>
                       )}
 
+                      {order.reconciliationRequired && (
+                        <span className="text-xs font-semibold text-rose-700">
+                          Cần đối soát: {order.reconciliationNote || "Kiểm tra chứng từ & snapshot hoàn tiền"}
+                        </span>
+                      )}
+
+                      {(order.forfeitedCoachFee ?? 0) > 0 && (
+                        <span className="text-xs text-muted">
+                          Phí hủy HLV không hoàn: {formatVND(order.forfeitedCoachFee ?? 0)}
+                        </span>
+                      )}
+
                       {order.refundNeedsReview && (
                         <span className="text-xs text-amber-700">
                           Khoản hoàn cũ cần đối soát chứng từ trước khi chi tiền.
@@ -1297,7 +1318,7 @@ export default function VenueOperationsPage() {
 
                       {/* Nếu có yêu cầu hủy chờ duyệt và là OWNER / ADMIN */}
                       {order.cancelRequestedAt &&
-                        ["PENDING_PAYMENT", "CONFIRMED"].includes(order.status) &&
+                        ["PENDING_PAYMENT", "CONFIRMED", "CANCELLED"].includes(order.status) &&
                         !order.refundNeedsReview &&
                         !order.cancelApprovedAt &&
                         ["ADMIN", "OWNER"].includes(user.role) && (
