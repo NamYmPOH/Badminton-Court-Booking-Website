@@ -1668,6 +1668,7 @@ export default function VenueOperationsPage() {
         initialDate={counterInitialData.date}
         initialStartMin={counterInitialData.startMin}
         initialEndMin={counterInitialData.endMin}
+        venueCloseMin={selectedVenueMeta?.closeMin ?? timelineSchedule?.closeMin}
         onSuccess={() => {
           setNotice("Đã tạo đơn tại quầy cho khách thành công!");
           void refresh();

@@ -4,7 +4,40 @@ import { useState, useEffect } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { X, Calendar, Clock, DollarSign, User, Phone, Mail, FileText, CheckCircle2 } from "lucide-react";
 import { formatVND } from "@/lib/utils";
-import { formatHour } from "@/lib/booking";
+import { formatHour, vietnamDate } from "@/lib/booking";
+
+const DEFAULT_COUNTER_DURATION_MIN = 60;
+
+export function resolveCounterBookingTimeRange(params: {
+  initialStartMin?: number;
+  initialEndMin?: number;
+  venueCloseMin?: number;
+}): { startHour: string; endHour: string } {
+  const { initialStartMin, initialEndMin, venueCloseMin } = params;
+  if (typeof initialStartMin !== "number" || !Number.isFinite(initialStartMin)) {
+    return { startHour: "08:00", endHour: "09:00" };
+  }
+
+  // Mặc định 1 tiếng kể từ giờ bắt đầu của ô vừa chọn, nhưng không vượt quá giờ đóng cửa hoặc 23:30 của input time.
+  const maxSelectableMin =
+    typeof venueCloseMin === "number" && Number.isFinite(venueCloseMin)
+      ? Math.min(venueCloseMin, 1410)
+      : 1410;
+  const preferredEndMin = initialStartMin + DEFAULT_COUNTER_DURATION_MIN;
+  const minSlotEndMin =
+    typeof initialEndMin === "number" && Number.isFinite(initialEndMin) && initialEndMin > initialStartMin
+      ? Math.min(initialEndMin, 1410)
+      : Math.min(initialStartMin + 30, 1410);
+  const resolvedEndMin =
+    preferredEndMin <= maxSelectableMin
+      ? preferredEndMin
+      : Math.max(minSlotEndMin, Math.min(preferredEndMin, maxSelectableMin));
+
+  return {
+    startHour: formatHour(initialStartMin),
+    endHour: formatHour(resolvedEndMin),
+  };
+}
 
 interface CourtOption {
   id: string;
@@ -22,6 +55,7 @@ interface CounterBookingModalProps {
   initialDate?: string;
   initialStartMin?: number;
   initialEndMin?: number;
+  venueCloseMin?: number;
 }
 
 export default function CounterBookingModal({
@@ -34,6 +68,7 @@ export default function CounterBookingModal({
   initialDate,
   initialStartMin,
   initialEndMin,
+  venueCloseMin,
 }: CounterBookingModalProps) {
   const [courts, setCourts] = useState<CourtOption[]>([]);
   const [loadingCourts, setLoadingCourts] = useState(false);
@@ -43,7 +78,7 @@ export default function CounterBookingModal({
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [courtId, setCourtId] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [date, setDate] = useState(() => vietnamDate());
   const [startHour, setStartHour] = useState("08:00");
   const [endHour, setEndHour] = useState("09:00");
   const [paymentMethod, setPaymentMethod] = useState<"CASH" | "BANK_TRANSFER">("CASH");
@@ -55,8 +90,20 @@ export default function CounterBookingModal({
 
   useEffect(() => {
     if (isOpen && venueId) {
+      const resolvedRange = resolveCounterBookingTimeRange({
+        initialStartMin,
+        initialEndMin,
+        venueCloseMin,
+      });
       setRequestId(`counter_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`);
       setError("");
+      setDate(initialDate || vietnamDate());
+      setStartHour(resolvedRange.startHour);
+      setEndHour(resolvedRange.endHour);
+      if (initialCourtId) {
+        setCourtId(initialCourtId);
+      }
+
       setLoadingCourts(true);
       fetch(`/api/venue-courts?venueId=${venueId}`)
         .then((res) => res.json())
@@ -65,14 +112,22 @@ export default function CounterBookingModal({
             const activeCourts = data.courts.filter((c: CourtOption) => c.status === "ACTIVE");
             setCourts(activeCourts);
             if (activeCourts.length > 0) {
-              setCourtId((prev) => prev || activeCourts[0].id);
+              setCourtId((prev) => {
+                if (initialCourtId && activeCourts.some((c: CourtOption) => c.id === initialCourtId)) {
+                  return initialCourtId;
+                }
+                if (prev && activeCourts.some((c: CourtOption) => c.id === prev)) {
+                  return prev;
+                }
+                return activeCourts[0].id;
+              });
             }
           }
         })
         .catch((e) => setError("Không tải được danh sách sân: " + e.message))
         .finally(() => setLoadingCourts(false));
     }
-  }, [isOpen, venueId]);
+  }, [isOpen, venueId, initialCourtId, initialDate, initialStartMin, initialEndMin, venueCloseMin]);
 
   function timeToMin(timeStr: string): number {
     const [h, m] = timeStr.split(":").map(Number);
