@@ -2,6 +2,7 @@ import { summarizeVenueReviews } from "@/lib/review-summary";
 import { requirePaymentUser } from "@/lib/payment-session";
 import { heldBookingPaymentUrl } from "@/lib/held-booking";
 import { db } from "@/lib/db";
+import { loadBusyRows } from "@/services/court-availability.service";
 import { PaymentError, paymentErrorResponse } from "@/lib/sepay";
 
 export const dynamic = "force-dynamic";
@@ -41,40 +42,7 @@ export async function GET(request: Request) {
       try { viewerId = await requirePaymentUser(); } catch (error) {
         if (!(error instanceof PaymentError) || ![401, 503].includes(error.status)) throw error;
       }
-      const [items, blocks] = await Promise.all([
-        db.bookingItem.findMany({
-          where: {
-            court: { venueId: venue.id },
-            date,
-            status: { in: ["HELD", "CONFIRMED"] },
-            booking: {
-              OR: [
-                { status: { in: ["CONFIRMED", "CHECKED_IN", "COMPLETED", "NO_SHOW"] } },
-                { status: "PENDING_PAYMENT", expiresAt: { gt: now } },
-              ],
-            },
-          },
-          select: {
-            courtId: true,
-            startMin: true,
-            endMin: true,
-            status: true,
-            booking: {
-              select: {
-                status: true,
-                expiresAt: true,
-                userId: true,
-                code: true,
-                group: { select: { inviteToken: true, closedAt: true } },
-              },
-            },
-          },
-        }),
-        db.courtBlock.findMany({
-          where: { court: { venueId: venue.id }, date },
-          select: { courtId: true, startMin: true, endMin: true },
-        }),
-      ]);
+      const [items, blocks] = await loadBusyRows(db, venue.id, date, now);
 
       for (const item of items) {
         let slotStatus: "HELD" | "BOOKED" = "BOOKED";
