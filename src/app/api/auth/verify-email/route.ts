@@ -53,9 +53,7 @@ export async function POST(request: Request) {
         success: result.success,
         message: result.message,
         cooldownSeconds: result.cooldownSeconds,
-        previewUrl: result.previewUrl,
-        realEmailSent: result.realEmailSent,
-      });
+      }, { status: result.status ?? 200 });
     }
 
     if (payload.action === "confirm") {

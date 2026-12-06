@@ -22,7 +22,6 @@ import {
   Send,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
@@ -63,7 +62,6 @@ export default function AccountPage() {
   const [isChangingEmail, setIsChangingEmail] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [cooldown, setCooldown] = useState(0);
-  const [previewVerifyUrl, setPreviewVerifyUrl] = useState<string | null>(null);
 
   const fetchProfile = useCallback(async () => {
     try {
@@ -92,6 +90,13 @@ export default function AccountPage() {
       void fetchProfile();
     }
   }, [isLoading, user, router, fetchProfile]);
+
+  useEffect(() => {
+    if (!profile?.pendingEmail) return;
+    const refreshOnFocus = () => void fetchProfile();
+    window.addEventListener("focus", refreshOnFocus);
+    return () => window.removeEventListener("focus", refreshOnFocus);
+  }, [profile?.pendingEmail, fetchProfile]);
 
   // Bộ đếm lùi thời gian chờ gửi lại email (cooldown)
   useEffect(() => {
@@ -166,7 +171,6 @@ export default function AccountPage() {
     }
 
     setSendingEmail(true);
-    setPreviewVerifyUrl(null);
 
     try {
       const res = await fetch("/api/auth/verify-email", {
@@ -179,17 +183,12 @@ export default function AccountPage() {
       });
 
       const json = await res.json();
+      if (json.cooldownSeconds) setCooldown(json.cooldownSeconds);
       if (!res.ok || !json.success) {
         throw new Error(json.message || "Không thể gửi email xác thực.");
       }
 
       toast.success(json.message || "Đã gửi email xác thực.");
-      if (json.cooldownSeconds) {
-        setCooldown(json.cooldownSeconds);
-      }
-      if (json.previewUrl) {
-        setPreviewVerifyUrl(json.previewUrl);
-      }
       setEmailInput("");
       setIsChangingEmail(false);
       await fetchProfile();
@@ -212,7 +211,6 @@ export default function AccountPage() {
       const json = await res.json();
       if (res.ok && json.success) {
         toast.info("Đã hủy yêu cầu xác thực email.");
-        setPreviewVerifyUrl(null);
         await fetchProfile();
       }
     } catch {
@@ -681,26 +679,6 @@ export default function AccountPage() {
           </form>
         )}
 
-        {/* Thông báo URL xác thực Preview trong môi trường dev nếu chưa có RESEND_API_KEY */}
-        {previewVerifyUrl && (
-          <div className="rounded-control border border-indigo-200 bg-indigo-50/70 p-3 text-xs text-indigo-950 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200 space-y-1">
-            <p className="font-bold flex items-center gap-1.5">
-              <Sparkles size={14} className="text-indigo-600" />
-              Liên kết xác nhận kiểm thử (Môi trường Dev):
-            </p>
-            <p className="text-[11px] text-muted break-all font-mono bg-white dark:bg-black/30 p-2 rounded">
-              {previewVerifyUrl}
-            </p>
-            <div className="pt-1">
-              <Link
-                href={previewVerifyUrl}
-                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 hover:underline"
-              >
-                Mở liên kết xác nhận ngay →
-              </Link>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* 3. Lối tắt quản lý & Đăng xuất */}

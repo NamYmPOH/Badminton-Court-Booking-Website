@@ -8,8 +8,7 @@ export interface SendVerificationResult {
   success: boolean;
   message: string;
   cooldownSeconds?: number;
-  previewUrl?: string;
-  realEmailSent: boolean;
+  status?: 429 | 502 | 503;
 }
 
 export interface ConfirmVerificationResult {
@@ -26,6 +25,9 @@ function hashToken(rawToken: string): string {
 function getAppOrigin(): string {
   if (process.env.NEXTAUTH_URL) {
     return process.env.NEXTAUTH_URL.replace(/\/$/, "");
+  }
+  if (process.env.VERCEL_ENV === "production" && process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    return "https://" + process.env.VERCEL_PROJECT_PRODUCTION_URL;
   }
   if (process.env.VERCEL_URL) {
     return `https://${process.env.VERCEL_URL.replace(/\/$/, "")}`;
@@ -65,6 +67,13 @@ export async function sendEmailVerification(
   userId: string,
   targetEmail: string
 ): Promise<SendVerificationResult> {
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  const fromEmail = process.env.EMAIL_FROM?.trim() || process.env.SYSTEM_SENDER_EMAIL?.trim();
+  if (!resendApiKey || !fromEmail) {
+    console.warn("[EMAIL_SERVICE] Thiếu cấu hình gửi email Resend.");
+    return { success: false, status: 503, message: "Dịch vụ gửi email chưa được cấu hình. Vui lòng thử lại sau." };
+  }
+
   const emailNormalized = targetEmail.trim().toLowerCase();
 
   // 1. Kiểm tra email có đang được sử dụng bởi tài khoản khác không
@@ -99,7 +108,7 @@ export async function sendEmailVerification(
         success: false,
         message: `Vui lòng đợi ${waitTime} giây trước khi yêu cầu gửi lại email xác thực.`,
         cooldownSeconds: waitTime,
-        realEmailSent: false,
+        status: 429,
       };
     }
   }
@@ -132,41 +141,36 @@ export async function sendEmailVerification(
   const verifyUrl = `${origin}/verify-email?token=${rawToken}`;
 
   // 6. Gửi qua dịch vụ Email (Resend)
-  const resendApiKey = process.env.RESEND_API_KEY;
-  const fromEmail = process.env.EMAIL_FROM || "SmashBook <onboarding@resend.dev>";
-
-  let realEmailSent = false;
-
-  if (resendApiKey) {
-    try {
-      const emailHtml = `
+  try {
+    const emailHtml = `
 <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Xác nhận địa chỉ email - SmashBook</title>
 </head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f8fafc; padding: 24px; color: #1e293b;">
   <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
     <div style="text-align: center; margin-bottom: 24px;">
       <span style="font-size: 32px;">🏸</span>
-      <h2 style="color: #0f172a; margin: 8px 0 0 0; font-size: 20px;">SmashBook — Nền tảng Đặt sân Cầu lông</h2>
+      <h2 style="color: #0f172a; margin: 8px 0 0 0; font-size: 20px;">SmashBook</h2>
     </div>
 
     <p style="font-size: 14px; line-height: 1.6;">Xin chào bạn,</p>
     <p style="font-size: 14px; line-height: 1.6;">
-      Chúng tôi nhận được yêu cầu xác thực và liên kết địa chỉ hộp thư <strong>${emailNormalized}</strong> với tài khoản của bạn tại SmashBook.
+      Chúng tôi nhận được yêu cầu xác thực và liên kết địa chỉ hộp thư này với tài khoản SmashBook của bạn. Bấm nút bên dưới để mở trang xác thực.
     </p>
 
     <div style="text-align: center; margin: 30px 0;">
-      <a href="${verifyUrl}" style="background-color: #16a34a; color: #ffffff; padding: 12px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px; display: inline-block;">
-        Xác nhận địa chỉ Email
+      <a href="${verifyUrl}" style="background-color: #1e40af; color: #ffffff; padding: 14px 28px; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px; display: inline-block;">
+        Xác thực email
       </a>
     </div>
 
     <p style="font-size: 13px; color: #64748b; line-height: 1.5;">
       • Liên kết xác nhận này có thời hạn trong <strong>${TOKEN_TTL_HOURS} giờ</strong>.<br>
-      • Nếu bạn không yêu cầu liên kết email này, bạn có thể an tâm bỏ qua thư. Tài khoản của bạn vẫn an toàn tuyệt đối.
+      • Nếu bạn không yêu cầu liên kết email này, bạn có thể bỏ qua thư này.
     </p>
 
     <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;">
@@ -176,49 +180,40 @@ export async function sendEmailVerification(
   </div>
 </body>
 </html>
-      `;
+    `;
 
-      const response = await fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${resendApiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: [emailNormalized],
-          subject: "[SmashBook] Xác nhận địa chỉ email tài khoản của bạn",
-          html: emailHtml,
-        }),
-      });
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [emailNormalized],
+        subject: "[SmashBook] Xác nhận địa chỉ email tài khoản của bạn",
+        html: emailHtml,
+        text: "Xác thực email SmashBook: " + verifyUrl + "\nLiên kết có hiệu lực trong 24 giờ.",
+      }),
+    });
 
-      if (response.ok) {
-        realEmailSent = true;
-      } else {
-        const errorJson = await response.json();
-        console.warn("[EMAIL_SERVICE] Resend API error:", errorJson);
-      }
-    } catch (err) {
-      console.error("[EMAIL_SERVICE] Lỗi kết nối gửi email qua Resend:", err);
+    if (response.ok) {
+      return {
+        success: true,
+        message: "Đã gửi thư xác thực. Vui lòng kiểm tra hộp thư đến hoặc thư rác.",
+        cooldownSeconds: VERIFY_COOLDOWN_SECONDS,
+      };
     }
-  } else {
-    // Không có RESEND_API_KEY: ghi rõ thông báo vào log máy chủ để kiểm tra môi trường dev
-    console.log("[EMAIL_SERVICE] Môi trường chưa cấu hình RESEND_API_KEY.");
-    console.log(`[EMAIL_SERVICE] [DEV PREVIEW] Liên kết xác nhận cho ${emailNormalized}: ${verifyUrl}`);
+    console.warn("[EMAIL_SERVICE] Resend từ chối gửi email:", response.status);
+  } catch {
+    console.warn("[EMAIL_SERVICE] Không kết nối được với Resend.");
   }
 
+  await db.verificationToken.deleteMany({ where: { token: hashedToken } });
   return {
-    success: true,
-    message: realEmailSent
-      ? `Đã gửi thư xác thực tới ${emailNormalized}. Vui lòng kiểm tra hộp thư đến (hoặc thư rác).`
-      : `Đã tạo yêu cầu xác nhận cho ${emailNormalized}. ${
-          resendApiKey
-            ? "Thư đang được chuyển tiếp."
-            : "Chưa cấu hình RESEND_API_KEY trên môi trường này; liên kết kiểm thử đã được lưu vào hệ thống."
-        }`,
-    cooldownSeconds: VERIFY_COOLDOWN_SECONDS,
-    previewUrl: !resendApiKey ? verifyUrl : undefined,
-    realEmailSent,
+    success: false,
+    status: 502,
+    message: "Không gửi được email xác thực. Vui lòng thử lại sau.",
   };
 }
 
