@@ -38,7 +38,7 @@ export default function PolicyPage() {
             </p>
             <ul className="list-disc list-inside space-y-1.5 text-xs text-muted leading-relaxed">
               <li>
-                <strong>Thời hạn giữ chỗ (TTL):</strong> Khi bạn chọn khung giờ và bấm <em>&quot;Tiếp tục&quot;</em> đến trang thanh toán, hệ thống sẽ tạm khóa các ô giờ đã chọn trong vòng <strong>5 đến 10 phút</strong>.
+                <strong>Thời hạn giữ chỗ (TTL):</strong> Đơn thanh toán thông thường được giữ tối đa <strong>5 phút</strong>. Nếu chọn chia tiền nhóm, thời hạn được kéo dài tối đa <strong>30 phút từ lúc tạo nhóm</strong> để các thành viên tham gia và thanh toán; mọi thời hạn đều kết thúc trước giờ bắt đầu chơi.
               </li>
               <li>
                 <strong>Xử lý khi hết hạn:</strong> Nếu quá thời gian giữ chỗ mà giao dịch chuyển khoản chưa hoàn tất, đơn sẽ tự động chuyển sang trạng thái hết hạn và các khung giờ sẽ được giải phóng ngay lập tức cho người chơi khác đặt.

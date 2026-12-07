@@ -519,7 +519,7 @@ export default function CourtBookingGridPage({ params }: BookPageProps) {
           <div className="flex items-center gap-2">
             <Info size={16} className="shrink-0 text-court-600 dark:text-court-400" />
             <span>
-              <strong>Quy tắc đặt:</strong> Chọn 1 hoặc nhiều ô 30 phút <strong>nối tiếp nhau</strong> trên cùng một sân. Đơn giữ chỗ có hiệu lực tối đa 5 phút sau khi tạo đơn.
+              <strong>Quy tắc đặt:</strong> Chọn 1 hoặc nhiều ô 30 phút <strong>nối tiếp nhau</strong> trên cùng một sân. Đơn thường giữ chỗ tối đa 5 phút; khi chia nhóm, thời hạn thanh toán được kéo dài tối đa 30 phút từ lúc tạo nhóm và không vượt giờ bắt đầu chơi.
             </span>
           </div>
 

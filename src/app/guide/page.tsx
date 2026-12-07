@@ -24,9 +24,9 @@ export default function GuidePage() {
     },
     {
       step: 3,
-      title: "Tạm giữ chỗ an toàn (TTL 5–10 phút)",
+      title: "Tạm giữ chỗ an toàn (TTL 5–30 phút)",
       icon: Clock,
-      desc: "Khi bấm 'Tiếp tục', hệ thống sẽ tạm khóa khung giờ bạn vừa chọn trong 5 đến 10 phút để người khác không thể đặt trùng trong lúc bạn tiến hành thanh toán.",
+      desc: "Đơn thường được giữ tối đa 5 phút. Nếu chia tiền nhóm, thời hạn được kéo dài tối đa 30 phút từ lúc tạo nhóm để thành viên tham gia và thanh toán; thời hạn không vượt giờ bắt đầu chơi.",
     },
     {
       step: 4,
@@ -88,7 +88,7 @@ export default function GuidePage() {
                 <strong>Nội dung chuyển khoản:</strong> Vui lòng giữ nguyên mã giao dịch trong nội dung chuyển khoản để hệ thống đối soát tự động xử lý ngay lập tức.
               </li>
               <li>
-                <strong>Hết thời hạn giữ chỗ:</strong> Nếu quá thời gian giữ chỗ (5–10 phút) mà hệ thống chưa nhận được thông báo chuyển tiền từ ngân hàng, khung giờ sẽ tự động giải phóng cho người khác đặt.
+                <strong>Hết thời hạn giữ chỗ:</strong> Đơn thường được giữ tối đa 5 phút; đơn chia nhóm được giữ tối đa 30 phút từ lúc tạo nhóm. Nếu hết hạn mà hệ thống chưa nhận đủ khoản thanh toán cần thiết, khung giờ sẽ được giải phóng cho người khác đặt.
               </li>
               <li>
                 <strong>Đúng số tiền:</strong> Vui lòng chuyển chính xác số tiền được hiển thị (bao gồm cả mã giảm giá nếu có) để tránh đơn bị treo xác thực.

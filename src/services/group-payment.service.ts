@@ -28,6 +28,7 @@ import {
 } from "../lib/group-payment";
 import { operatorVenueScope } from "../lib/venue-operations";
 import { recordVoucherConsumption } from "./settlement.service";
+import { GROUP_HOLD_TTL_SECONDS } from "../lib/config/constants";
 
 const include = {
   booking: { include: { items: { include: { court: true } }, venue: true } },
@@ -226,6 +227,36 @@ export async function sync(tx: Tx, groupId: string) {
     }
   }
   if (paid) {
+    if (!wasAlreadyPaid && tx.notification) {
+      const recipientIds = Array.from(
+        new Set(
+          [g.booking.userId, ...g.shares.map((share) => share.userId)].filter(
+            (id): id is string => Boolean(id),
+          ),
+        ),
+      );
+      if (recipientIds.length > 0) {
+        const notificationRows = recipientIds.map((userId) => ({
+          id: token(),
+          userId,
+          type: "BOOKING_CONFIRMED" as const,
+          title: `Đặt sân đã được xác nhận · ${g.booking.code}`,
+          body: `Nhóm đã thanh toán đủ. Lịch sân tại ${g.booking.venue?.name || "cơ sở sân"} đã có trong mục Lịch đặt sân của bạn.`,
+          data: {
+            bookingCode: g.booking.code,
+            groupToken: g.inviteToken,
+            url: "/bookings",
+          },
+        }));
+        if (typeof tx.notification.createMany === "function") {
+          await tx.notification.createMany({ data: notificationRows });
+        } else if (typeof tx.notification.create === "function") {
+          for (const notificationRow of notificationRows) {
+            await tx.notification.create({ data: notificationRow });
+          }
+        }
+      }
+    }
     await recordVoucherConsumption(
       tx,
       g.bookingId,
@@ -471,11 +502,31 @@ export async function createGroup(
       },
       include,
     });
+    const firstSlotAt = Math.min(...b.items.map((item) => slotTime(item)));
+    const groupExpiresAt = new Date(
+      Math.min(Date.now() + GROUP_HOLD_TTL_SECONDS * 1000, firstSlotAt),
+    );
     // Touch the booking so a concurrent legacy settlement cannot commit unnoticed.
     await tx.booking.update({
       where: { id: b.id },
-      data: { paymentMethod: "BANK_TRANSFER", updatedAt: new Date() },
+      data: {
+        paymentMethod: "BANK_TRANSFER",
+        expiresAt: groupExpiresAt,
+        updatedAt: new Date(),
+      },
     });
+    if (tx.coachBooking) {
+      await tx.coachBooking.updateMany({
+        where: { bookingItem: { bookingId: b.id }, status: "HELD" },
+        data: { expiresAt: groupExpiresAt },
+      });
+    }
+    if (tx.offerUsage) {
+      await tx.offerUsage.updateMany({
+        where: { bookingId: b.id, state: "RESERVED" },
+        data: { expiresAt: groupExpiresAt },
+      });
+    }
     if (config) await newIntent(tx, g, userId, [g.shares[0].id], config);
     return { inviteToken: g.inviteToken };
   });

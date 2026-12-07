@@ -19,6 +19,9 @@ export const MAX_ADVANCE_DAYS = 30;
 export const HOLD_TTL_SECONDS = 300;
 export const HOLD_DURATION_MINUTES = 5;
 
+/** Nhóm cần thêm thời gian để thành viên tham gia và chuyển khoản riêng. */
+export const GROUP_HOLD_TTL_SECONDS = 30 * 60;
+
 /** Thời gian huỷ miễn phí trước giờ chơi (giờ) — BR-06 */
 export const DEFAULT_CANCEL_BEFORE_HOURS = 4;
 

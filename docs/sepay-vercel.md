@@ -2,7 +2,7 @@
 
 ## Những phần đã có trong source
 
-- `POST /api/bookings`: yêu cầu đăng nhập, tính giá từ PostgreSQL, kiểm tra sân đang hoạt động, khóa sân và trùng giờ. Booking chuyển khoản giữ tối đa 10 phút; thanh toán tại sân xác nhận ngay nhưng vẫn UNPAID.
+- `POST /api/bookings`: yêu cầu đăng nhập, tính giá từ PostgreSQL, kiểm tra sân đang hoạt động, khóa sân và trùng giờ. Đơn chuyển khoản thường giữ tối đa 5 phút; khi chia nhóm, thời hạn được kéo dài tối đa 30 phút từ lúc tạo nhóm nhưng không vượt giờ bắt đầu chơi. Thanh toán tại sân xác nhận ngay nhưng vẫn UNPAID.
 - `GET /api/bookings` và `GET /api/bookings/[code]`: chỉ chủ đơn đọc được. Trang QR polling 3 giây/lần, tự hiển thị thành công sau webhook.
 - `POST /api/payment/webhook`: kiểm tra HMAC trên bytes body gốc và timestamp ±300 giây. Chỉ ghi PAID khi tiền vào đúng ngân hàng/tài khoản, đúng số tiền, đúng mã, đơn còn hạn và các ô sân vẫn HELD.
 - `SepayReceipt.transactionId` là khóa chính chống nhận trùng. Receipt, Payment và trạng thái booking được commit trong cùng transaction Serializable, có retry khi tranh chấp. Lỗi DB trả 500; ACK HTTP 200 chỉ sau commit.
