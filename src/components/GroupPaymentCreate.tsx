@@ -146,7 +146,7 @@ export function GroupPaymentCreate({ code, total }: GroupPaymentCreateProps) {
             • Việc chốt bảng chia sẽ thay thế mã QR tổng của đơn bằng các mã QR riêng cho từng thành viên.
           </p>
           <p>
-            • Thời hạn giữ sân <strong>không được gia hạn thêm</strong>. Chỉ chốt khi chưa có ai chuyển tiền vào mã QR cũ.
+            • Khi tạo nhóm lần đầu, thời hạn giữ sân được kéo dài tối đa <strong>30 phút</strong> (không vượt giờ bắt đầu chơi). Chỉ chốt khi chưa có ai chuyển tiền vào mã QR cũ.
           </p>
         </div>
       </div>

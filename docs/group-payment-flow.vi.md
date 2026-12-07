@@ -21,9 +21,9 @@ Phạm vi này là nhiều người thanh toán trực tiếp cho cùng một đ
 | Thu tiền mặt | Thao tác riêng, có người xác nhận và nhật ký | Ghi nhận từng phần thực thu; không dùng thao tác thu toàn bộ tổng đơn |
 | Chuyển khoản | Máy chủ xác thực thông báo SePay rồi ghi nhận | Giữ xác thực và chống trùng; đối chiếu mã và số tiền của từng yêu cầu thanh toán |
 | Check-in | Đơn xác nhận và đã trả đủ | Cả đơn đủ tiền rồi mới kích hoạt vé cá nhân |
-| Giữ chỗ | Tối đa 10 phút, không vượt giờ bắt đầu sân | Dùng chung hạn của đơn; tham gia nhóm/đổi phương thức không gia hạn |
+| Giữ chỗ | Đơn thường tối đa 5 phút; khi tạo nhóm gia hạn tổng thời gian giữ chỗ tối đa 30 phút, không vượt giờ bắt đầu sân | Dùng chung hạn của đơn; tham gia nhóm/đổi phương thức không gia hạn thêm |
 
-Tài liệu và sơ đồ đang ghi 5 phút (BR02), khác mã nguồn hiện tại là tối đa 10 phút. Đề xuất giữ chính sách hiện tại trong phiên bản này và sửa tài liệu cho thống nhất; nếu đổi về 5 phút thì phải đổi đồng thời hệ thống và tài liệu. Không tạo đồng hồ giữ chỗ riêng cho từng người.
+Thời hạn nhóm bao gồm thời gian mời người và thanh toán. Tạo nhóm gia hạn đơn một lần; tham gia nhóm hoặc đổi phương thức thanh toán không gia hạn thêm. Thời hạn luôn bị chặn tại giờ bắt đầu chơi. Không tạo đồng hồ giữ chỗ riêng cho từng người.
 
 ## 3. Phân biệt ba loại QR
 
@@ -48,7 +48,7 @@ Chia sẻ một QR của tổng đơn cho cả nhóm không phải chia tiền t
 
 Khi vào chế độ nhóm, ẩn QR tổng đơn và ngừng tự đối soát mã tổng đơn để tránh thu cả tổng tiền lẫn từng phần. QR cũ đã chụp vẫn có thể được dùng trong ứng dụng ngân hàng: nếu có tiền về, ghi nhận để đối soát, không tự bỏ qua hoặc tính thêm lần nữa. Thao tác chuyển sang nhóm và nhận thanh toán phải được kiểm tra nguyên tử để xử lý trường hợp xảy ra cùng lúc.
 
-Hạn 10 phút bao gồm cả thời gian mời người và trả tiền. Giao diện phải nói rõ thời gian còn lại. Có thể bổ sung bước lập nhóm trước khi đặt sân ở phiên bản sau; bước đó không được tuyên bố đã giữ sân.
+Hạn 30 phút của nhóm bao gồm cả thời gian mời người và trả tiền. Giao diện phải nói rõ thời gian còn lại. Có thể bổ sung bước lập nhóm trước khi đặt sân ở phiên bản sau; bước đó không được tuyên bố đã giữ sân.
 
 ## 5. Trạng thái đơn và tiền phải tách riêng
 
