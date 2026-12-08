@@ -497,9 +497,11 @@ test("8. STAFF không được tự duyệt hủy đơn đã thanh toán hoặc 
   assert.equal(db.state.refunds.length, 0);
 });
 
-test("9. OWNER duyệt hủy đơn và hoàn tiền 2 bước chuẩn xác", async () => {
+test("9. Duyệt hủy đơn và hoàn tiền 2 bước chuẩn xác (OWNER không được tự đặt mức khác chính sách)", async () => {
   const db = fixture({total: 200000, amounts: [200000]});
-  const result = await approveBookingCancellation(db, actors.owner, 'b', 180000, 'Duyệt hoàn 90% theo chính sách');
+  // Hủy do lỗi cơ sở phải hoàn 100%; chỉ ADMIN được duyệt mức khác kèm lý do ngoại lệ.
+  await assert.rejects(approveBookingCancellation(db, actors.owner, 'b', 180000, 'Duyệt hoàn 90%'), { status: 400 });
+  const result = await approveBookingCancellation(db, actors.admin, 'b', 180000, 'Duyệt hoàn 90%', true, 'Thỏa thuận hoàn 90% với khách');
   assert.equal(result.refundAmountApproved, 180000);
   const id = db.state.refunds[0].id;
   await assert.rejects(recordManualRefund(db, actors.staff, 'b', 250000, 'Hoàn vượt mức', id, 'BANK-OVER'), { status: 409 });
