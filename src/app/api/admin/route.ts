@@ -9,6 +9,15 @@ import {
   readPaymentBody,
 } from "@/lib/sepay";
 import { performAdminAction } from "@/services/admin.service";
+import { isAdminStatusFilter } from "@/lib/admin-filters";
+import type {
+  BookingStatus,
+  CoachStatus,
+  PartnerStatus,
+  PaymentStatus,
+  Role,
+  VenueStatus,
+} from "@prisma/client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,6 +36,7 @@ const querySchema = z.object({
   page: z.coerce.number().int().min(1).max(10000).default(1),
   q: z.string().max(80).default(""),
   pending: z.enum(["true", "false"]).default("false"),
+  status: z.string().max(30).default(""),
 });
 export async function GET(request: Request) {
   try {
@@ -35,8 +45,13 @@ export async function GET(request: Request) {
       Object.fromEntries(new URL(request.url).searchParams),
     );
     if (!parsed.success) throw new PaymentError(400, "Bộ lọc không hợp lệ.");
-    const { tab, page, q, pending } = parsed.data;
+    const { tab, page, pending, status } = parsed.data;
+    const q = parsed.data.q.trim();
+    if (status && !isAdminStatusFilter(tab, status))
+      throw new PaymentError(400, "Bộ lọc trạng thái không hợp lệ.");
     const search = { contains: q, mode: "insensitive" as const };
+    // Bỏ hẳn điều kiện OR khi không gõ gì để Postgres không phải ILIKE '%%' trên mọi cột.
+    const matches = <T,>(conditions: T[]) => (q ? { OR: conditions } : {});
     const window = { skip: (page - 1) * 25, take: 26 };
     let rows: unknown[] = [];
     if (tab === "overview") {
@@ -110,7 +125,15 @@ export async function GET(request: Request) {
         ...window,
         where: {
           ...(pending === "true" ? { status: "PENDING" } : {}),
-          OR: [{ name: search }, { slug: search }],
+          ...(status ? { status: status as VenueStatus } : {}),
+          ...matches([
+            { name: search },
+            { slug: search },
+            { address: search },
+            { district: search },
+            { phone: search },
+            { owner: { OR: [{ name: search }, { phone: search }, { email: search }] } },
+          ]),
         },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         select: {
@@ -122,7 +145,15 @@ export async function GET(request: Request) {
           district: true,
           phone: true,
           paymentMode: true,
-          owner: { select: { name: true } },
+          owner: { select: { id: true, name: true, phone: true, email: true, status: true } },
+          staff: {
+            where: { isActive: true },
+            orderBy: { createdAt: "asc" },
+            select: {
+              role: true,
+              user: { select: { id: true, name: true, phone: true, email: true, status: true } },
+            },
+          },
           _count: { select: { courts: true, pricing: true } },
         },
       });
@@ -144,13 +175,15 @@ export async function GET(request: Request) {
               ],
             }
             : {}),
-          OR: [
+          ...(status ? { status: status as BookingStatus } : {}),
+          ...matches([
             { code: search },
             { customerName: search },
             { customerPhone: search },
             { transfereeName: search },
             { transfereePhone: search },
-          ],
+            { venue: { name: search } },
+          ]),
         },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         select: {
@@ -198,7 +231,13 @@ export async function GET(request: Request) {
         ...window,
         where: {
           ...(pending === "true" ? { AND: [{ OR: [{ status: "REFUND_PENDING" as const }, { booking: { cancelRequestedAt: { not: null }, cancelApprovedAt: null } }, { groupRefund: { is: { status: { in: ["PENDING", "REVIEW_REQUIRED"] } } } }] }] } : {}),
-          OR: [{ txnRef: search }, { booking: { code: search } }],
+          ...(status ? { status: status as PaymentStatus } : {}),
+          ...matches([
+            { txnRef: search },
+            { booking: { code: search } },
+            { booking: { customerName: search } },
+            { booking: { customerPhone: search } },
+          ]),
         },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         select: {
@@ -229,7 +268,12 @@ export async function GET(request: Request) {
         ...window,
         where: {
           ...(pending === "true" ? { result: { startsWith: "REVIEW_" } } : {}),
-          OR: [{ transactionId: search }, { bookingCode: search }],
+          ...matches([
+            { transactionId: search },
+            { bookingCode: search },
+            // shortcut: JSON string_contains phân biệt hoa thường; cần cột content riêng nếu muốn ILIKE.
+            { payload: { path: ["content"], string_contains: q } },
+          ]),
         },
         orderBy: [{ receivedAt: "desc" }, { transactionId: "asc" }],
       });
@@ -274,7 +318,10 @@ export async function GET(request: Request) {
     if (tab === "users")
       rows = await db.user.findMany({
         ...window,
-        where: { OR: [{ name: search }, { email: search }, { phone: search }] },
+        where: {
+          ...(status ? { role: status as Role } : {}),
+          ...matches([{ name: search }, { email: search }, { phone: search }]),
+        },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         select: {
           id: true,
@@ -291,9 +338,8 @@ export async function GET(request: Request) {
         ...window,
         where: {
           ...(pending === "true" ? { status: "PENDING" } : {}),
-          user: {
-            OR: [{ name: search }, { phone: search }, { email: search }],
-          },
+          ...(status ? { status: status as CoachStatus } : {}),
+          ...(q ? { user: { OR: [{ name: search }, { phone: search }, { email: search }] } } : {}),
         },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         include: {
@@ -325,7 +371,13 @@ export async function GET(request: Request) {
         ...window,
         where: {
           ...(pending === "true" ? { status: "PENDING" } : {}),
-          OR: [{ name: search }, { slug: search }],
+          ...(status ? { status: status as PartnerStatus } : {}),
+          ...matches([
+            { name: search },
+            { slug: search },
+            { contactPhone: search },
+            { contactEmail: search },
+          ]),
         },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
         include: {
@@ -352,7 +404,7 @@ export async function GET(request: Request) {
       rows = await db.adminAudit.findMany({
         ...window,
         where: {
-          OR: [{ actorName: search }, { entityId: search }, { action: search }],
+          ...matches([{ actorName: search }, { entityId: search }, { action: search }]),
         },
         orderBy: [{ createdAt: "desc" }, { id: "asc" }],
       });
