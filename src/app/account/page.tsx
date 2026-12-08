@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { useMyVenues } from "@/hooks/useMyVenues";
 import { toast } from "sonner";
 
 interface ProfileResponse {
@@ -44,6 +45,7 @@ interface ProfileResponse {
 export default function AccountPage() {
   const router = useRouter();
   const { user, isLoading, logout, refreshUser } = useAuth();
+  const myVenues = useMyVenues();
 
   // State thông tin chi tiết từ server
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
@@ -683,6 +685,18 @@ export default function AccountPage() {
 
       {/* 3. Lối tắt quản lý & Đăng xuất */}
       <div className="mt-6 rounded-card border border-border bg-surface divide-y divide-border/60 text-sm">
+        {Boolean(myVenues?.length) && (
+          <Link
+            href="/my-venues"
+            className="flex items-center justify-between p-4 transition hover:bg-court-50/50"
+          >
+            <div className="flex items-center gap-3">
+              <Shield size={18} className="text-court-600" />
+              <span className="font-medium text-ink">Quản lý sân của tôi</span>
+            </div>
+            <span className="text-xs text-muted">{myVenues?.length} cơ sở →</span>
+          </Link>
+        )}
         {["ADMIN", "OWNER", "STAFF"].includes(user.role) && (
           <Link
             href="/venue-operations"
