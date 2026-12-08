@@ -18,6 +18,8 @@ test('group reference cannot be confused with a booking or multiple intents',()=
   const a='GP'+'A'.repeat(24), b='GP'+'B'.repeat(24);
   assert.equal(extractGroupCode(`Chuyen tien ${a.toLowerCase()}`),a);
   assert.equal(extractGroupCode(`${a} ${a}`),a);
+  assert.equal(extractGroupCode(`CT DEN:106T26C0ADME222V SEVQR ${a}`),a);
+  assert.equal(extractGroupCode(`SEVQR${a}`),a);
   for(const text of [`${a} ${b}`,`${a} DATSAN123`,`X${a}`,`${a}0`,'GP123']) assert.equal(extractGroupCode(text),null);
   const qr = new URL(createVietQrUrl(37500,a,{BANK_BIN:'970415',BANK_ACCOUNT_NO:'0001234703',BANK_ACCOUNT_NAME:'TEST'}));
   assert.equal(qr.searchParams.get('amount'),'37500'); assert.equal(qr.searchParams.get('addInfo'),a);

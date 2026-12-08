@@ -97,7 +97,8 @@ export function splitAmounts(total: number, count: number, custom?: number[]) {
 
 export function extractGroupCode(content: string) {
   const codes = Array.from(
-    content.matchAll(/(?<![A-Z0-9])GP([A-F0-9]{24})(?![A-Z0-9])/gi),
+    // Ngân hàng có thể bỏ khoảng trắng: "SEVQRGP..." vẫn phải nhận ra mã.
+    content.replace(/SEVQR/gi, " ").matchAll(/(?<![A-Z0-9])GP([A-F0-9]{24})(?![A-Z0-9])/gi),
     (m) => `GP${m[1].toUpperCase()}`,
   );
   const unique = Array.from(new Set(codes));

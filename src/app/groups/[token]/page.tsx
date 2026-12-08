@@ -500,10 +500,10 @@ export default function GroupPaymentPage({
                         <div className="flex items-center justify-between border-t border-border/70 pt-2">
                           <span>Nội dung CK:</span>
                           <div className="flex items-center gap-2">
-                            <strong className="font-mono text-amber-600 dark:text-amber-400 font-bold">{i.code}</strong>
+                            <strong className="font-mono text-amber-600 dark:text-amber-400 font-bold">{i.reference}</strong>
                             <button
                               type="button"
-                              onClick={() => handleCopy(`code-${i.id}`, i.code)}
+                              onClick={() => handleCopy(`code-${i.id}`, i.reference)}
                               className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 shadow-sm hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
                             >
                               {copiedKey === `code-${i.id}` ? <Check size={11} className="text-emerald-600" /> : <Copy size={11} />}
@@ -613,7 +613,7 @@ export default function GroupPaymentPage({
                 <p>
                   {i.bank.name} · {i.bank.accountNo} · {i.bank.accountName}
                 </p>
-                <p className="break-all font-mono">{i.code}</p>
+                <p className="break-all font-mono">{i.reference}</p>
               </section>
             ))}
           {group.ticketQr && (

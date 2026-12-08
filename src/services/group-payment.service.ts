@@ -1047,6 +1047,8 @@ export async function getGroupView(
             )
             .map((i) => {
               const bank = i.bank as Bank;
+              // SePay chỉ đồng bộ giao dịch VietinBank có từ khóa SEVQR (giống QR đơn thường).
+              const reference = bank.SEPAY_BANK_GATEWAY.toLowerCase().includes("vietinbank") ? `SEVQR ${i.code}` : i.code;
               return {
                 id: i.id,
                 code: i.code,
@@ -1057,7 +1059,8 @@ export async function getGroupView(
                   accountNo: bank.BANK_ACCOUNT_NO,
                   accountName: bank.BANK_ACCOUNT_NAME,
                 },
-                qrUrl: createVietQrUrl(i.amount, i.code, bank),
+                reference,
+                qrUrl: createVietQrUrl(i.amount, reference, bank),
               };
             })
         : [],
