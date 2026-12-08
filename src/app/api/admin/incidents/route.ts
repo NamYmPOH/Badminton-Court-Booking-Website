@@ -34,6 +34,8 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const status = url.searchParams.get("status");
     const venueId = url.searchParams.get("venueId");
+    const q = (url.searchParams.get("q") || "").trim().slice(0, 80);
+    const search = { contains: q, mode: "insensitive" as const };
 
     const incidents = await db.bookingIncidentRequest.findMany({
       where: {
@@ -41,6 +43,9 @@ export async function GET(request: Request) {
         booking: {
           ...(actor.role === "OWNER" ? { venue: { ownerId: actor.id } } : {}),
           ...(venueId ? { venueId } : {}),
+          ...(q
+            ? { OR: [{ code: search }, { customerName: search }, { customerPhone: search }, { venue: { name: search } }] }
+            : {}),
         },
       },
       include: {

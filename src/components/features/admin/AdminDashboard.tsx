@@ -21,6 +21,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import CancellationManageModal from "./CancellationManageModal";
 import VenueStaffModal from "./VenueStaffModal";
 import CoachManageModal from "./CoachManageModal";
+import { ADMIN_SEARCH_PLACEHOLDERS, ADMIN_STATUS_FILTERS } from "@/lib/admin-filters";
 
 const tabs = [
   ["overview", "Tổng quan", LayoutDashboard],
@@ -93,7 +94,11 @@ type Row = {
   details?: unknown;
   venue?: { name: string; paymentMode: string };
   paymentMethod?: string | null;
-  owner?: { name: string };
+  owner?: { name: string; phone?: string | null; email?: string | null; status?: string };
+  staff?: {
+    role: string;
+    user: { id: string; name: string; phone: string | null; email: string | null; status: string };
+  }[];
   booking?: {
     id: string;
     code: string;
@@ -142,6 +147,11 @@ const labels: Record<string, string> = {
   REFUND_PENDING: "Chờ hoàn tiền",
   REFUNDED: "Đã hoàn tiền",
   FAILED: "Thất bại",
+  PARTIALLY_PAID: "Thanh toán một phần",
+  REJECTED: "Bị từ chối",
+  APPROVED: "Đã xác nhận",
+  MANUAL_REVIEW: "Xử lý thủ công",
+  RECEPTIONIST: "Lễ tân",
   CASH: "Tiền mặt",
   BANK_TRANSFER: "Chuyển khoản",
   ONLINE_FULL: "Thanh toán online",
@@ -209,6 +219,7 @@ export default function AdminDashboard() {
   const [q, setQ] = useState("");
   const [search, setSearch] = useState("");
   const [pending, setPending] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("");
   const [rows, setRows] = useState<Row[]>([]);
   const [stats, setStats] = useState<Record<string, number>>({});
   const [actor, setActor] = useState({ id: "", name: "" });
@@ -225,6 +236,16 @@ export default function AdminDashboard() {
   const [selectedCoachId, setSelectedCoachId] = useState<string | null>(null);
   const [cancellationId, setCancellationId] = useState<string | null>(null);
   const [selectedStaffVenue, setSelectedStaffVenue] = useState<{ id: string; name: string } | null>(null);
+  // Lọc ngay khi gõ, chờ 300ms để không gọi API theo từng phím.
+  useEffect(() => {
+    const next = q.trim();
+    if (next === search) return;
+    const timer = setTimeout(() => {
+      setPage(1);
+      setSearch(next);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [q, search]);
   useEffect(() => {
     const abort = new AbortController();
     setLoading(true);
@@ -232,8 +253,8 @@ export default function AdminDashboard() {
     setRows([]);
     const url =
       tab === "incidents"
-        ? `/api/admin/incidents${pending ? "?status=PENDING" : ""}`
-        : `/api/admin?${new URLSearchParams({ tab, page: String(page), q: search, pending: String(pending) })}`;
+        ? `/api/admin/incidents?${new URLSearchParams({ q: search, ...(statusFilter || pending ? { status: statusFilter || "PENDING" } : {}) })}`
+        : `/api/admin?${new URLSearchParams({ tab, page: String(page), q: search, pending: String(pending), status: statusFilter })}`;
     fetch(url, { cache: "no-store", signal: abort.signal })
       .then(async (response) => {
         const data = await response.json();
@@ -254,11 +275,12 @@ export default function AdminDashboard() {
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [tab, page, search, pending, refresh]);
+  }, [tab, page, search, pending, statusFilter, refresh]);
   const choose = (next: Tab) => {
     setTab(next);
     setPage(1);
     setPending(false);
+    setStatusFilter("");
     setQ("");
     setSearch("");
     setMessage("");
@@ -392,7 +414,7 @@ export default function AdminDashboard() {
         >
           <input
             aria-label="Tìm kiếm"
-            placeholder="Tìm tên, mã đơn hoặc mã giao dịch…"
+            placeholder={ADMIN_SEARCH_PLACEHOLDERS[tab] || "Tìm kiếm…"}
             maxLength={80}
             className={`${field} sm:max-w-sm`}
             value={q}
@@ -428,6 +450,28 @@ export default function AdminDashboard() {
           >
             <RefreshCw size={17} />
           </button>
+          {tab in ADMIN_STATUS_FILTERS && (
+            <div role="group" aria-label={tab === "users" ? "Lọc theo vai trò" : "Lọc theo trạng thái"} className="flex w-full flex-wrap gap-2">
+              {["", ...ADMIN_STATUS_FILTERS[tab as keyof typeof ADMIN_STATUS_FILTERS]].map((value) => (
+                <button
+                  key={value || "all"}
+                  type="button"
+                  aria-pressed={statusFilter === value}
+                  onClick={() => {
+                    setStatusFilter(value);
+                    setPage(1);
+                  }}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                    statusFilter === value
+                      ? "border-court-600 bg-court-600 text-white"
+                      : "border-border text-muted hover:bg-court-500/10"
+                  }`}
+                >
+                  {value ? labels[value] || value : "Tất cả"}
+                </button>
+              ))}
+            </div>
+          )}
         </form>
       )}
       {error ? (
@@ -529,9 +573,28 @@ export default function AdminDashboard() {
                           {r.address} · {r.district}
                         </p>
                         <p className="mt-2 text-sm text-muted">
-                          Chủ cơ sở: {r.owner?.name} · {r._count?.courts} sân ·{" "}
-                          {r._count?.pricing} khung giá
+                          Chủ cơ sở: <span className="font-medium text-ink">{r.owner?.name || "Chưa gán"}</span>
+                          {(r.owner?.phone || r.owner?.email) && ` (${r.owner?.phone || r.owner?.email})`} ·{" "}
+                          {r._count?.courts} sân · {r._count?.pricing} khung giá
                         </p>
+                        <details className="mt-1 text-sm text-muted">
+                          <summary className="cursor-pointer">
+                            {r.staff?.length || 0} tài khoản nhân viên đang hoạt động
+                          </summary>
+                          {r.staff?.length ? (
+                            <ul className="mt-2 space-y-1 border-l border-border pl-3">
+                              {r.staff.map((s) => (
+                                <li key={s.user.id}>
+                                  {s.user.name} · {labels[s.role] || s.role} ·{" "}
+                                  {s.user.phone || s.user.email || "Chưa có liên hệ"}
+                                  {s.user.status !== "ACTIVE" && ` · ${labels[s.user.status] || s.user.status}`}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="mt-2 pl-3">Chưa có nhân viên. Thêm qua nút “Tài khoản & quyền”.</p>
+                          )}
+                        </details>
                         <p className="text-sm text-muted">
                           {labels[r.paymentMode || ""]} · Liên hệ:{" "}
                           {r.phone || "Chưa bổ sung"}
@@ -1118,7 +1181,10 @@ export default function AdminDashboard() {
         venueId={selectedStaffVenue?.id || null}
         venueName={selectedStaffVenue?.name || ""}
         isOpen={Boolean(selectedStaffVenue)}
-        onClose={() => setSelectedStaffVenue(null)}
+        onClose={() => {
+          setSelectedStaffVenue(null);
+          if (tab === "venues") setRefresh((v) => v + 1);
+        }}
       />
     </main>
   );
