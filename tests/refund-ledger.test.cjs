@@ -34,7 +34,8 @@ test('Hủy HLV rồi hủy sân: bảo toàn tiền đã thu, không duyệt l�
 
 test('Hoàn từng phần, retry cùng chứng từ và xung đột chứng từ không làm tăng số tiền đã chi', async () => {
   const db = fixture();
-  await approveBookingCancellation(db, actors.owner, 'b', 300000, 'Duyệt hoàn theo chính sách');
+  // Hoàn một phần khác chính sách cần ADMIN duyệt ngoại lệ.
+  await approveBookingCancellation(db, actors.admin, 'b', 300000, 'Duyệt hoàn một phần', true, 'Thỏa thuận hoàn một phần với khách');
   const id = db.state.refunds[0].id;
   await pay(db, id, 100000, ' bank-001 ');
   assert.equal(db.state.booking.paymentStatus, 'REFUND_PENDING');

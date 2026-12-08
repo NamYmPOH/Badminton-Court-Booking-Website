@@ -1647,10 +1647,9 @@ export async function requestCancellationInTransaction(
     group?: { id: string; policyVersion?: string | null; closedAt?: Date | null } | null;
   };
   const policyContext = resolveEffectivePolicyContext(bookingWithGroup, bookingWithGroup.group);
+  // Nhân viên được ghi nhận lý do "lỗi cơ sở"; đơn đã thu tiền vẫn chờ chủ sân duyệt (cron không tự duyệt).
   const effectiveOrigin =
-    !isCustomer && isOwnerOrAdmin && options?.cancelOrigin
-      ? options.cancelOrigin
-      : "CUSTOMER_REQUEST";
+    !isCustomer && options?.cancelOrigin ? options.cancelOrigin : "CUSTOMER_REQUEST";
 
   // Đơn chưa thu tiền: hủy tức thì, giải phóng tài nguyên, không tạo nghĩa vụ hoàn
   if (!isPaid) {
@@ -1856,7 +1855,8 @@ export async function requestBookingCancellation(
   actor: { id: string; role: string; status: string; name: string },
   bookingId: string,
   reason: string,
-  now = new Date()
+  now = new Date(),
+  cancelOrigin?: string
 ) {
   return serializable(db, async (tx) => {
     const currentActor = await tx.user.findUnique({
@@ -1866,7 +1866,7 @@ export async function requestBookingCancellation(
     if (!currentActor || currentActor.status !== "ACTIVE") {
       throw new PaymentError(403, "Tài khoản không hoạt động.");
     }
-    return requestCancellationInTransaction(tx, currentActor, bookingId, reason, { now });
+    return requestCancellationInTransaction(tx, currentActor, bookingId, reason, { now, cancelOrigin });
   });
 }
 
@@ -1890,6 +1890,7 @@ export async function approveBookingCancellation(
       include: {
         venue: true,
         items: true,
+        group: { select: { policyVersion: true } },
         payments: { where: { status: "PAID" } },
       },
     });
@@ -1906,12 +1907,30 @@ export async function approveBookingCancellation(
     }
 
     const ledger = await refundLedger(tx, booking.id);
-    const origin = options?.cancelOrigin ?? booking.cancelOrigin ?? "CUSTOMER_REQUEST";
+    // Chủ sân tự hủy đơn chưa có yêu cầu hủy được coi là hủy từ phía cơ sở (chính sách mục 4).
+    const origin =
+      options?.cancelOrigin ??
+      booking.cancelOrigin ??
+      (booking.cancelRequestedAt ? "CUSTOMER_REQUEST" : "VENUE_FAULT");
     const isVenueOrForceMajeure = origin === "VENUE_FAULT" || origin === "FORCE_MAJEURE";
+    const wasVenueOrForceMajeure =
+      booking.cancelOrigin === "VENUE_FAULT" || booking.cancelOrigin === "FORCE_MAJEURE";
 
-    let finalAmount = isVenueOrForceMajeure && typeof booking.cancelExpectedAmount !== "number"
-      ? refundAmount ?? ledger.courtAvailable
-      : booking.cancelExpectedAmount ?? refundAmount ?? 0;
+    // Mức hoàn theo chính sách; chỉ ADMIN kèm lý do ngoại lệ mới được duyệt số khác.
+    let policyAmount: number;
+    if (isVenueOrForceMajeure) {
+      policyAmount = ledger.courtAvailable;
+    } else if (typeof booking.cancelExpectedAmount === "number" && !wasVenueOrForceMajeure) {
+      policyAmount = booking.cancelExpectedAmount;
+    } else {
+      // Chưa chốt mức hoàn, hoặc chủ sân bác đề xuất "lỗi cơ sở" của nhân viên: tính lại theo lúc yêu cầu.
+      const context = resolveEffectivePolicyContext(booking, booking.group);
+      policyAmount = evaluateCancellationPolicy(booking.items, ledger.courtAvailable, {
+        ...context,
+        now: booking.cancelRequestedAt ?? now,
+      }).expectedRefundAmount;
+    }
+    let finalAmount = policyAmount;
 
     if (override) {
       if (actor.role !== "ADMIN") {
@@ -1924,16 +1943,11 @@ export async function approveBookingCancellation(
         throw new PaymentError(400, "Số tiền duyệt ngoại lệ không hợp lệ.");
       }
       finalAmount = refundAmount;
-    } else if (isVenueOrForceMajeure && options?.cancelOrigin) {
-      // Nếu chuyển sang lỗi cơ sở / bất khả kháng, cho phép hoàn tới 100% tiền sân hợp lệ còn lại
-      finalAmount = typeof refundAmount === "number" ? refundAmount : ledger.courtAvailable;
-    } else if (typeof refundAmount === "number" && typeof booking.cancelExpectedAmount === "number") {
-      if (refundAmount !== booking.cancelExpectedAmount) {
-        throw new PaymentError(
-          400,
-          `Số tiền duyệt phải đúng mức chính sách đã xác định (${booking.cancelExpectedAmount.toLocaleString("vi-VN")} đ). Để duyệt số khác, cần quyền Quản trị viên và lý do ngoại lệ.`
-        );
-      }
+    } else if (typeof refundAmount === "number" && refundAmount !== policyAmount) {
+      throw new PaymentError(
+        400,
+        `Số tiền duyệt phải đúng mức chính sách (${policyAmount.toLocaleString("vi-VN")} đ${isVenueOrForceMajeure ? ", hoàn 100% khi lỗi cơ sở / bất khả kháng" : ""}). Để duyệt số khác, cần quyền Quản trị viên và lý do ngoại lệ.`
+      );
     }
 
     if (!override && finalAmount > ledger.courtAvailable) {
@@ -1958,7 +1972,7 @@ export async function approveBookingCancellation(
       { cancelOrigin: origin, allowForfeitedOverride: override && actor.role === "ADMIN" }
     );
 
-    if (isVenueOrForceMajeure && options?.cancelOrigin) {
+    if (origin !== booking.cancelOrigin || typeof booking.cancelExpectedAmount !== "number") {
       await tx.booking.update({
         where: { id: booking.id },
         data: {
@@ -2009,6 +2023,8 @@ export async function autoApproveOverdueCancellations(
       cancelApprovedAt: null,
       cancelRequestedAt: { lte: cutoff },
       reconciliationRequired: false,
+      // Đề xuất "lỗi cơ sở / bất khả kháng" của nhân viên chỉ chủ sân/ADMIN được duyệt.
+      OR: [{ cancelOrigin: null }, { cancelOrigin: { notIn: ["VENUE_FAULT", "FORCE_MAJEURE"] } }],
     },
     select: { id: true },
     orderBy: { cancelRequestedAt: "asc" },
@@ -2031,7 +2047,9 @@ export async function autoApproveOverdueCancellations(
         !booking.cancelRequestedAt ||
         booking.cancelRequestedAt > cutoff ||
         booking.cancelApprovedAt ||
-        booking.reconciliationRequired
+        booking.reconciliationRequired ||
+        booking.cancelOrigin === "VENUE_FAULT" ||
+        booking.cancelOrigin === "FORCE_MAJEURE"
       ) {
         return "SKIPPED" as const;
       }

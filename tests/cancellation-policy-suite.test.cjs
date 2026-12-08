@@ -445,3 +445,57 @@ test("Đổi lịch gặp xung đột CourtBlock: rollback transaction, giữ ng
   assert.equal(db.state.rescheduleHistories.length, 0);
 });
 
+
+// ───────────── Lỗi cơ sở / bất khả kháng luôn hoàn 100% ─────────────
+
+const { autoApproveOverdueCancellations } = require("../src/services/venue-session.service.ts");
+
+function paidBooking10hAhead() {
+  const db = fixture({ total: 200000, amounts: [200000] });
+  db.state.items[0].date = "2026-11-10";
+  db.state.items[0].startMin = 600;
+  const requestTime = new Date(new Date("2026-11-10T10:00:00+07:00").getTime() - 10 * 3600000);
+  return { db, requestTime };
+}
+
+test("Chủ sân chuyển sang lỗi cơ sở phải hoàn 100%, không được tự nhập số thấp hơn", async () => {
+  const { db, requestTime } = paidBooking10hAhead();
+  await requestBookingCancellation(db, actors.customer, "b", "Khách bận", requestTime);
+  assert.equal(db.state.booking.cancelExpectedAmount, 100000);
+
+  await assert.rejects(
+    approveBookingCancellation(db, actors.owner, "b", 150000, "Lỗi cơ sở", false, undefined, requestTime, { cancelOrigin: "VENUE_FAULT" }),
+    { status: 400 }
+  );
+  const res = await approveBookingCancellation(db, actors.owner, "b", undefined, "Mất điện", false, undefined, requestTime, { cancelOrigin: "VENUE_FAULT" });
+  assert.equal(res.refundAmountApproved, 200000);
+  assert.equal(db.state.booking.cancelOrigin, "VENUE_FAULT");
+  assert.equal(db.state.booking.cancelExpectedAmount, 200000);
+});
+
+test("Chủ sân tự hủy đơn đã thu tiền chưa có yêu cầu: mặc định lỗi cơ sở, hoàn 100%", async () => {
+  const { db, requestTime } = paidBooking10hAhead();
+  await assert.rejects(
+    approveBookingCancellation(db, actors.owner, "b", 0, "Hủy không hoàn", false, undefined, requestTime),
+    { status: 400 }
+  );
+  const res = await approveBookingCancellation(db, actors.owner, "b", 200000, "Sân hỏng lưới", false, undefined, requestTime);
+  assert.equal(res.refundAmountApproved, 200000);
+  assert.equal(db.state.booking.cancelOrigin, "VENUE_FAULT");
+});
+
+test("Nhân viên đề xuất lỗi cơ sở: chốt 100%, cron không tự duyệt, chủ sân bác thì tính lại theo mốc giờ", async () => {
+  const { db, requestTime } = paidBooking10hAhead();
+  const req = await requestBookingCancellation(db, actors.staff, "b", "Mất điện toàn khu", requestTime, "VENUE_FAULT");
+  assert.equal(req.requiresApproval, true);
+  assert.equal(req.expectedRefundAmount, 200000);
+  assert.equal(db.state.booking.cancelOrigin, "VENUE_FAULT");
+
+  await autoApproveOverdueCancellations(db, new Date(requestTime.getTime() + 25 * 3600000));
+  assert.equal(db.state.booking.cancelApprovedAt ?? null, null);
+
+  const res = await approveBookingCancellation(db, actors.owner, "b", undefined, "Không phải lỗi sân", false, undefined, new Date(requestTime.getTime() + 26 * 3600000), { cancelOrigin: "CUSTOMER_REQUEST" });
+  assert.equal(res.refundAmountApproved, 100000); // 10 giờ trước giờ chơi, khách vãng lai: 50%
+  assert.equal(db.state.booking.cancelOrigin, "CUSTOMER_REQUEST");
+  assert.equal(db.state.booking.cancelExpectedAmount, 100000);
+});

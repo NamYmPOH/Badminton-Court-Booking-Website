@@ -235,6 +235,7 @@ export default function VenueOperationsPage() {
     title: string;
   } | null>(null);
   const [actionReason, setActionReason] = useState("");
+  const [actionOrigin, setActionOrigin] = useState("CUSTOMER_REQUEST");
   const [modalError, setModalError] = useState("");
 
   const inFlight = useRef(false);
@@ -511,6 +512,7 @@ export default function VenueOperationsPage() {
           action: actionModal.action,
           id: actionModal.id,
           reason: trimmedReason,
+          ...(actionModal.action === "CANCEL_REQUEST" ? { cancelOrigin: actionOrigin } : {}),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -635,6 +637,7 @@ export default function VenueOperationsPage() {
     if (requireShift && !ensureActiveShiftForOp()) return;
     setModalError("");
     setActionReason("");
+    setActionOrigin("CUSTOMER_REQUEST");
     setActionModal(next);
   };
 
@@ -1604,6 +1607,23 @@ export default function VenueOperationsPage() {
             )}
 
             <form onSubmit={submitAction} className="space-y-4">
+              {actionModal.action === "CANCEL_REQUEST" && (
+                <label className="block text-xs font-semibold text-muted">
+                  Nguyên nhân hủy
+                  <select
+                    value={actionOrigin}
+                    onChange={(e) => setActionOrigin(e.target.value)}
+                    className="mt-1 w-full rounded-control border border-border bg-surface p-2.5 text-xs text-ink focus:border-court-500 focus:outline-none"
+                  >
+                    <option value="CUSTOMER_REQUEST">Khách yêu cầu hủy (hoàn theo mốc thời gian)</option>
+                    <option value="VENUE_FAULT">Lỗi / sự cố từ phía cơ sở (hoàn 100%)</option>
+                    <option value="FORCE_MAJEURE">Bất khả kháng (hoàn 100%)</option>
+                  </select>
+                  <span className="mt-1 block font-normal">
+                    Đơn đã thu tiền cần chủ sân duyệt; đề xuất lỗi cơ sở / bất khả kháng không được tự duyệt sau 24 giờ.
+                  </span>
+                </label>
+              )}
               <label className="block text-xs font-semibold text-muted">
                 Ghi chú thao tác
                 <textarea

@@ -191,12 +191,15 @@ export default function RefundModal({
                 min={mode === "APPROVE" ? 0 : 1}
                 max={maxAmount}
                 step="1"
+                readOnly={mode === "APPROVE"}
                 value={amount}
                 onChange={(e) => setAmount(Number(e.target.value))}
                 className="w-full rounded-lg border border-zinc-200 px-3 py-2 text-sm font-bold text-court-600 dark:border-zinc-700 dark:bg-zinc-900"
               />
               <p className="mt-1 text-[11px] text-zinc-500">
-                Tối đa: <span className="font-semibold">{formatVND(maxAmount)}</span>
+                {mode === "APPROVE"
+                  ? "Mức hoàn theo chính sách (lỗi cơ sở: 100%). Cần duyệt số khác, liên hệ Quản trị viên."
+                  : <>Tối đa: <span className="font-semibold">{formatVND(maxAmount)}</span></>}
               </p>
             </div>
 

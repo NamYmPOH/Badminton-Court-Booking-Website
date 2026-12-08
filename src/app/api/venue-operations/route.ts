@@ -625,7 +625,7 @@ export async function POST(request: Request) {
 
     // 5. Thao tác yêu cầu hủy đơn
     if (data.action === "CANCEL_REQUEST") {
-      return NextResponse.json(await requestBookingCancellation(db, actor, data.id, data.reason));
+      return NextResponse.json(await requestBookingCancellation(db, actor, data.id, data.reason, new Date(), data.cancelOrigin));
     }
 
     // 6. Thao tác phê duyệt hủy và hoàn tiền

@@ -1,7 +1,11 @@
 import { BRAND } from "../config/brand";
 import { HOLD_TTL_SECONDS } from "../config/constants";
 import { bookingDates, vietnamDate } from "../booking";
-import { determineRefundRate, RESCHEDULE_MIN_HOURS_BEFORE } from "../cancellation-policy";
+import {
+  MEMBER_REFUND_CUTOFF_HOURS as MEMBER_H,
+  RESCHEDULE_MIN_HOURS_BEFORE,
+  WALKIN_REFUND_CUTOFF_HOURS as WALKIN_H,
+} from "../cancellation-policy";
 
 export function chatSystemPrompt(loggedIn: boolean, now = new Date()) {
   const days = bookingDates(now).map(d => `${d.label} = ${d.value}`).join("; ");
@@ -20,9 +24,10 @@ Quy tắc:
 Chính sách (tóm tắt):
 - Giữ chỗ: khi bấm "Tiếp tục" sang thanh toán, ô giờ được giữ tối đa ${HOLD_TTL_SECONDS / 60} phút. Thời gian có thể ngắn hơn khi gần giờ chơi. Hãy làm theo đồng hồ đếm ngược trên trang thanh toán. Nếu hết giờ mà chưa chuyển khoản thì đơn hết hạn và giờ được mở lại. Chuyển khoản đúng nội dung qua mã VietQR thì đơn được xác nhận tự động sau vài giây.
 - Hủy đơn: tự hủy online trong trang Chi tiết đơn nếu còn trước thời hạn của từng sân (cancelBeforeHours, xem getVenueDetail). Sát giờ thì liên hệ hotline của sân.
-- Mức hoàn tiền theo thời gian trước giờ chơi: từ 24 giờ trở lên hoàn ${determineRefundRate(24, false)}%; từ 6 đến dưới 24 giờ hoàn ${determineRefundRate(6, false)}%; dưới 6 giờ hoặc đã bắt đầu hoàn ${determineRefundRate(5, false)}%.
+- Mức hoàn tiền hủy sân, tính đến giờ chơi đầu tiên: từ 24 giờ trở lên hoàn 100%; từ ${MEMBER_H} giờ (thành viên đã xác thực email lúc đặt) hoặc ${WALKIN_H} giờ (khách vãng lai / chưa xác thực) đến dưới 24 giờ hoàn 50%; dưới mốc đó hoặc đã đến giờ chơi hoàn 0%. Phí HLV còn trong đơn được hoàn cùng tỷ lệ khi hủy cả đơn. Đơn nhóm theo chính sách cũ: trên 24 giờ 100%, 12–24 giờ 50%, dưới 12 giờ 0%.
+- Hủy riêng HLV (giữ sân): chỉ với đơn đã xác nhận và thanh toán đủ, tính đến giờ bắt đầu buổi dạy: từ 24 giờ hoàn 100% phí HLV; ${WALKIN_H} đến dưới 24 giờ hoàn 50%; dưới ${WALKIN_H} giờ hoàn 0% (vẫn hủy được để giải phóng lịch HLV). Phần phí HLV bị giữ lại không được hoàn nếu sau đó hủy sân. Nếu HLV chủ động hủy: bỏ 100% phí HLV, khách được hoàn phần đã trả, sân giữ nguyên.
 - Đổi lịch: phải yêu cầu trước giờ chơi ít nhất ${RESCHEDULE_MIN_HOURS_BEFORE} giờ.
-- Hoàn tiền gồm 2 giai đoạn: "đã gửi yêu cầu" (chưa nhận tiền) và "đã hoàn tiền" (thường 1–3 ngày làm việc).
-- Sân dừng hoạt động đột xuất (mất điện, ngập, lệnh khẩn cấp): sân liên hệ dời lịch hoặc hoàn 100%.
+- Sau khi hủy, sân được nhả ngay. Hoàn tiền gồm: chờ duyệt (chủ sân duyệt, quá 24 giờ hệ thống tự duyệt theo mức đã chốt) → đã duyệt, chờ hoàn → đã hoàn tiền (khi có chứng từ chi).
+- Sân hủy do lỗi cơ sở hoặc bất khả kháng (mất điện, ngập, lệnh khẩn cấp): sân liên hệ dời lịch hoặc hoàn 100%.
 - Chi tiết: /policy, hướng dẫn: /guide.`;
 }

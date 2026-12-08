@@ -69,7 +69,7 @@ export default function PolicyPage() {
                 <p className="text-emerald-800 leading-normal">
                   • Từ <strong>24 giờ trở lên</strong> trước giờ chơi đầu tiên: Hoàn <strong>100%</strong>.<br />
                   • Từ <strong>4 giờ</strong> (Thành viên đã xác thực email khi đặt đơn) hoặc <strong>6 giờ</strong> (Vãng lai / chưa xác thực email) đến dưới 24 giờ: Hoàn <strong>50%</strong>.<br />
-                  • Dưới ngưỡng trên hoặc đã đến giờ chơi: Hoàn <strong>0%</strong>. Đơn chưa thanh toán có thể hủy trước giờ chơi không cần qua hạn cơ sở.
+                  • Dưới ngưỡng trên hoặc đã đến giờ chơi: Hoàn <strong>0%</strong>. Khi hủy cả đơn, phí HLV còn trong đơn được hoàn cùng tỷ lệ với sân, tính theo giờ chơi đầu tiên. Đơn chưa thanh toán có thể hủy trước giờ chơi không cần qua hạn cơ sở.
                 </p>
               </div>
 
@@ -101,11 +101,11 @@ export default function PolicyPage() {
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-ink flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-court-600" />
-            3. Quy trình 4 giai đoạn Duyệt & Hoàn tiền minh bạch
+            3. Quy trình 3 giai đoạn Duyệt & Hoàn tiền minh bạch
           </h2>
           <div className="rounded-xl border border-border bg-surface p-5 space-y-4">
             <p className="text-xs text-muted leading-relaxed">
-              Ngay khi tiếp nhận yêu cầu hủy hợp lệ, sân được giải phóng và hệ thống ghi nhận nguyên trạng mốc thời gian, phiên bản chính sách và số tiền dự kiến. Yêu cầu qua 4 giai đoạn:
+              Ngay khi tiếp nhận yêu cầu hủy hợp lệ, sân được giải phóng và hệ thống ghi nhận nguyên trạng mốc thời gian, phiên bản chính sách và số tiền dự kiến. Yêu cầu qua 3 giai đoạn:
             </p>
 
             <div className="space-y-3">

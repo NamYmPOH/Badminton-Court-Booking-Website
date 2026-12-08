@@ -255,6 +255,15 @@ test('system prompt carries refund rates from the cancellation policy and login 
   assert.doesNotMatch(chatSystemPrompt(true, morning), /CHƯA đăng nhập/);
 });
 
+test('system prompt states member/walk-in cutoffs and the coach cancellation rules', () => {
+  const prompt = chatSystemPrompt(false, morning);
+  assert.match(prompt, /từ 4 giờ \(thành viên/);
+  assert.match(prompt, /6 giờ \(khách vãng lai/);
+  assert.match(prompt, /Hủy riêng HLV/);
+  assert.match(prompt, /HLV chủ động hủy: bỏ 100% phí HLV/);
+  assert.match(prompt, /12–24 giờ 50%/);
+});
+
 test('system prompt uses the hold TTL and tells players to follow the checkout countdown', () => {
   const { HOLD_TTL_SECONDS } = require('../src/lib/config/constants.ts');
   const prompt = chatSystemPrompt(true, morning);
