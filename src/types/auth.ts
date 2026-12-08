@@ -11,6 +11,8 @@ export interface AuthUser {
   status: UserStatus;
   loyaltyPoints: number;
   image: string | null;
+  // Vai trò HLV đi kèm vai trò chính: ACTIVE nghĩa là đã được admin duyệt làm HLV.
+  coachStatus?: "PENDING" | "ACTIVE" | "SUSPENDED" | "REJECTED" | null;
 }
 
 export interface RegisterInput {

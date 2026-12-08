@@ -80,6 +80,20 @@ const SPECIALTY_OPTIONS = [
   "Đào tạo thiếu nhi & thanh thiếu niên",
 ];
 
+const vnDateKey = (value: Date | string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Ho_Chi_Minh" }).format(new Date(value));
+const vnTime = (value: string) =>
+  new Date(value).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Ho_Chi_Minh" });
+const addDays = (dateKey: string, days: number) => {
+  const d = new Date(`${dateKey}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+};
+const mondayOf = (dateKey: string) => addDays(dateKey, -((new Date(`${dateKey}T00:00:00Z`).getUTCDay() + 6) % 7));
+const WEEKDAY_LABELS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ nhật"];
+const inputClass =
+  "mt-1 w-full rounded-control border border-border bg-bg p-2.5 text-sm text-ink outline-none focus:border-court-500";
+
 export default function CoachPortalPage() {
   const { user, isLoading: authLoading } = useAuth();
   const [profile, setProfile] = useState<CoachProfile | null>(null);
@@ -94,6 +108,10 @@ export default function CoachPortalPage() {
     specialties: [] as string[],
   });
   const [savingProfile, setSavingProfile] = useState(false);
+  const [certDrafts, setCertDrafts] = useState([{ title: "", fileKey: "" }]);
+  const [newCert, setNewCert] = useState({ title: "", fileKey: "" });
+  const [bookingView, setBookingView] = useState<"week" | "list">("week");
+  const [weekStart, setWeekStart] = useState(() => mondayOf(vnDateKey(new Date())));
 
   // Danh sách đơn dạy
   const [bookings, setBookings] = useState<CoachBookingItem[]>([]);
@@ -111,6 +129,7 @@ export default function CoachPortalPage() {
     date: new Date().toISOString().slice(0, 10),
     startTime: "08:00",
     endTime: "10:00",
+    repeatWeeks: 1,
   });
   const [addingAvail, setAddingAvail] = useState(false);
 
@@ -205,13 +224,51 @@ export default function CoachPortalPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Lưu hồ sơ thất bại.");
-      toast.success("Đã cập nhật hồ sơ HLV thành công!");
+      if (!profile) {
+        const drafts = certDrafts.filter((c) => c.title.trim() && c.fileKey.trim());
+        const failed = (await Promise.all(drafts.map((c) => postCertificate(c)))).filter((ok) => !ok).length;
+        if (failed) toast.error(`${failed} chứng chỉ chưa lưu được, bạn có thể bổ sung trong mục Hồ sơ & Chứng chỉ.`);
+        toast.success("Đã nộp hồ sơ HLV! Vui lòng chờ Ban Quản trị duyệt.");
+      } else {
+        toast.success("Đã cập nhật hồ sơ HLV thành công!");
+      }
       fetchProfile();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi lưu hồ sơ");
     } finally {
       setSavingProfile(false);
     }
+  };
+
+  const postCertificate = async (cert: { title: string; fileKey: string }) => {
+    const res = await fetch("/api/coach/certificates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: cert.title.trim(), fileKey: cert.fileKey.trim() }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (profile) toast.error(data.message || "Lưu chứng chỉ thất bại.");
+    }
+    return res.ok;
+  };
+
+  const handleAddCertificate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await postCertificate(newCert)) {
+      toast.success("Đã thêm chứng chỉ.");
+      setNewCert({ title: "", fileKey: "" });
+      fetchProfile();
+    }
+  };
+
+  const handleDeleteCertificate = async (id: string) => {
+    if (!confirm("Xóa chứng chỉ này?")) return;
+    const res = await fetch(`/api/coach/certificates?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return toast.error(data.message || "Xóa chứng chỉ thất bại.");
+    toast.success("Đã xóa chứng chỉ.");
+    fetchProfile();
   };
 
   const handleAddAvailability = async (e: React.FormEvent) => {
@@ -222,26 +279,31 @@ export default function CoachPortalPage() {
     }
     setAddingAvail(true);
     try {
-      const startsAt = new Date(`${availForm.date}T${availForm.startTime}:00+07:00`).toISOString();
-      const endsAt = new Date(`${availForm.date}T${availForm.endTime}:00+07:00`).toISOString();
-
-      const res = await fetch("/api/coach/availability", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          venueId: availForm.venueId,
-          startsAt,
-          endsAt,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Tạo ca rảnh thất bại.");
-      toast.success("Đã tạo ca rảnh thành công!");
+      // Lặp theo tuần: tạo lần lượt từng ca, ca trùng giờ bị server từ chối nhưng không chặn các tuần khác.
+      const errors: string[] = [];
+      let created = 0;
+      for (let week = 0; week < availForm.repeatWeeks; week++) {
+        const date = addDays(availForm.date, week * 7);
+        const res = await fetch("/api/coach/availability", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            venueId: availForm.venueId,
+            startsAt: new Date(`${date}T${availForm.startTime}:00+07:00`).toISOString(),
+            endsAt: new Date(`${date}T${availForm.endTime}:00+07:00`).toISOString(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) created++;
+        else errors.push(`${date}: ${data.message || "Tạo ca rảnh thất bại."}`);
+      }
+      if (created) toast.success(`Đã tạo ${created} ca rảnh.`);
+      if (errors.length) throw new Error(errors.join("; "));
       setShowAddAvail(false);
-      fetchAvailabilities();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Lỗi tạo ca rảnh");
     } finally {
+      fetchAvailabilities();
       setAddingAvail(false);
     }
   };
@@ -303,50 +365,8 @@ export default function CoachPortalPage() {
     }
   };
 
-  if (authLoading || loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center p-8">
-        <p className="text-muted">Đang tải Cổng Huấn luyện viên...</p>
-      </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <div className="mx-auto max-w-xl px-4 py-16 text-center">
-        <UserCheck size={48} className="mx-auto text-court-600" />
-        <h1 className="mt-4 text-2xl font-bold">Cổng Thông Tin Huấn Luyện Viên</h1>
-        <p className="mt-2 text-sm text-muted">
-          Vui lòng đăng nhập tài khoản để đăng ký hoặc quản lý lịch giảng dạy của bạn.
-        </p>
-        <Link
-          href="/login"
-          className="mt-6 inline-flex rounded-control bg-court-600 px-6 py-2.5 text-sm font-semibold text-white shadow hover:bg-court-700"
-        >
-          Đăng nhập ngay
-        </Link>
-      </div>
-    );
-  }
-
-  // Chưa đăng ký hồ sơ HLV
-  if (!profile) {
-    return (
-      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
-        <div className="rounded-card border border-border bg-surface p-6 sm:p-8 shadow-sm">
-          <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-control bg-court-50 text-court-600 dark:bg-court-950">
-              <UserCheck size={24} />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-ink">Đăng Ký Trở Thành Huấn Luyện Viên</h1>
-              <p className="text-xs text-muted">
-                Dạy cầu lông, kết nối với hàng nghìn học viên tại các cụm sân chất lượng cao.
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleSaveProfile} className="mt-6 space-y-4">
+  const profileFields = (
+    <>
             <div>
               <label className="block text-xs font-semibold text-muted uppercase">
                 Giới thiệu bản thân & Thành tích
@@ -428,6 +448,93 @@ export default function CoachPortalPage() {
               </div>
             </div>
 
+    </>
+  );
+
+  if (authLoading || loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-8">
+        <p className="text-muted">Đang tải Cổng Huấn luyện viên...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-16 text-center">
+        <UserCheck size={48} className="mx-auto text-court-600" />
+        <h1 className="mt-4 text-2xl font-bold">Cổng Thông Tin Huấn Luyện Viên</h1>
+        <p className="mt-2 text-sm text-muted">
+          Vui lòng đăng nhập tài khoản để đăng ký hoặc quản lý lịch giảng dạy của bạn.
+        </p>
+        <Link
+          href="/login"
+          className="mt-6 inline-flex rounded-control bg-court-600 px-6 py-2.5 text-sm font-semibold text-white shadow hover:bg-court-700"
+        >
+          Đăng nhập ngay
+        </Link>
+      </div>
+    );
+  }
+
+  // Chưa đăng ký hồ sơ HLV
+  if (!profile) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
+        <div className="rounded-card border border-border bg-surface p-6 sm:p-8 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-12 w-12 items-center justify-center rounded-control bg-court-50 text-court-600 dark:bg-court-950">
+              <UserCheck size={24} />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-ink">Đăng Ký Trở Thành Huấn Luyện Viên</h1>
+              <p className="text-xs text-muted">
+                Dạy cầu lông, kết nối với hàng nghìn học viên tại các cụm sân chất lượng cao.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveProfile} className="mt-6 space-y-4">
+            {profileFields}
+
+            <div>
+              <label className="block text-xs font-semibold text-muted uppercase">
+                Bằng cấp & Chứng chỉ (không bắt buộc)
+              </label>
+              <p className="text-[11px] text-muted">
+                Nhập tên chứng chỉ và đường dẫn ảnh/tệp (Google Drive, ảnh chụp…) để Ban Quản trị thẩm định.
+              </p>
+              {certDrafts.map((cert, index) => (
+                <div key={index} className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={cert.title}
+                    onChange={(e) =>
+                      setCertDrafts(certDrafts.map((c, k) => (k === index ? { ...c, title: e.target.value } : c)))
+                    }
+                    placeholder="VD: Chứng nhận HLV cầu lông cấp 1"
+                    className={inputClass}
+                  />
+                  <input
+                    value={cert.fileKey}
+                    onChange={(e) =>
+                      setCertDrafts(certDrafts.map((c, k) => (k === index ? { ...c, fileKey: e.target.value } : c)))
+                    }
+                    placeholder="https://drive.google.com/..."
+                    className={inputClass}
+                  />
+                </div>
+              ))}
+              {certDrafts.length < 5 && (
+                <button
+                  type="button"
+                  onClick={() => setCertDrafts([...certDrafts, { title: "", fileKey: "" }])}
+                  className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-court-600 hover:text-court-700"
+                >
+                  <Plus size={14} /> Thêm chứng chỉ
+                </button>
+              )}
+            </div>
+
             <button
               disabled={savingProfile}
               className="mt-4 w-full rounded-control bg-court-600 p-3.5 text-sm font-bold text-white shadow hover:bg-court-700 disabled:opacity-50"
@@ -466,6 +573,8 @@ export default function CoachPortalPage() {
                     ? "Đang hoạt động"
                     : profile.status === "PENDING"
                     ? "Chờ duyệt hồ sơ"
+                    : profile.status === "REJECTED"
+                    ? "Bị từ chối"
                     : "Tạm ngưng"}
                 </span>
               </div>
@@ -478,7 +587,10 @@ export default function CoachPortalPage() {
 
           {profile.status === "ACTIVE" && (
             <button
-              onClick={() => setShowAddAvail(true)}
+              onClick={() => {
+                setActiveTab("availability");
+                setShowAddAvail(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-control bg-court-600 px-4 py-2 text-xs font-bold text-white shadow hover:bg-court-700"
             >
               <Plus size={16} />
@@ -537,6 +649,17 @@ export default function CoachPortalPage() {
               <Building2 size={16} />
               Cơ sở hoạt động ({profile.venues.length})
             </button>
+            <button
+              onClick={() => setActiveTab("profile")}
+              className={`flex items-center gap-2 border-b-2 py-3.5 text-xs font-bold transition ${
+                activeTab === "profile"
+                  ? "border-court-600 text-court-600"
+                  : "border-transparent text-muted hover:text-ink"
+              }`}
+            >
+              <Award size={16} />
+              Hồ sơ & Chứng chỉ ({profile.certificates.length})
+            </button>
           </div>
         </div>
       )}
@@ -557,6 +680,88 @@ export default function CoachPortalPage() {
                 </p>
               </div>
             ) : (
+              <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex rounded-control border border-border bg-surface p-1 text-xs font-semibold">
+                  {(["week", "list"] as const).map((view) => (
+                    <button
+                      key={view}
+                      type="button"
+                      onClick={() => setBookingView(view)}
+                      aria-pressed={bookingView === view}
+                      className={`rounded-control px-3 py-1.5 ${
+                        bookingView === view ? "bg-court-600 text-white" : "text-muted hover:text-ink"
+                      }`}
+                    >
+                      {view === "week" ? "Theo tuần" : "Danh sách"}
+                    </button>
+                  ))}
+                </div>
+                {bookingView === "week" && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setWeekStart(addDays(weekStart, -7))}
+                      className="rounded-control border border-border px-2.5 py-1.5 text-muted hover:text-ink"
+                    >
+                      ‹ Tuần trước
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWeekStart(mondayOf(vnDateKey(new Date())))}
+                      className="rounded-control border border-border px-2.5 py-1.5 font-semibold text-ink"
+                    >
+                      Tuần này
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setWeekStart(addDays(weekStart, 7))}
+                      className="rounded-control border border-border px-2.5 py-1.5 text-muted hover:text-ink"
+                    >
+                      Tuần sau ›
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {bookingView === "week" ? (
+                <div className="grid gap-3 md:grid-cols-7">
+                  {WEEKDAY_LABELS.map((label, index) => {
+                    const day = addDays(weekStart, index);
+                    const sessions = bookings
+                      .filter((b) => b.status !== "CANCELLED" && vnDateKey(b.startsAt) === day)
+                      .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+                    const isToday = day === vnDateKey(new Date());
+                    return (
+                      <div
+                        key={day}
+                        className={`rounded-card border bg-surface p-3 ${isToday ? "border-court-500" : "border-border"}`}
+                      >
+                        <p className="text-[11px] font-bold uppercase text-muted">
+                          {label} · {day.slice(8)}/{day.slice(5, 7)}
+                        </p>
+                        {sessions.length === 0 ? (
+                          <p className="mt-2 text-[11px] text-muted">Không có buổi dạy</p>
+                        ) : (
+                          sessions.map((b) => (
+                            <div key={b.id} className="mt-2 rounded-control bg-court-50 p-2 text-[11px] dark:bg-court-950">
+                              <p className="font-mono font-bold text-court-700 dark:text-court-300">
+                                {vnTime(b.startsAt)}–{vnTime(b.endsAt)}
+                              </p>
+                              <p className="font-semibold text-ink">{b.customerName}</p>
+                              <p className="text-muted">
+                                {b.courtName} · {b.venueName}
+                              </p>
+                              {b.status === "HELD" && <p className="text-amber-600">Đang giữ chỗ</p>}
+                              {b.status === "COMPLETED" && <p className="text-blue-600">Đã hoàn thành</p>}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
               <div className="overflow-x-auto rounded-card border border-border bg-surface">
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-border bg-bg font-semibold text-muted uppercase">
@@ -642,6 +847,8 @@ export default function CoachPortalPage() {
                   </tbody>
                 </table>
               </div>
+              )}
+              </>
             )}
           </div>
         )}
@@ -728,6 +935,23 @@ export default function CoachPortalPage() {
                     </div>
                   </div>
 
+                  <div className="max-w-xs">
+                    <label className="block text-xs font-semibold text-muted uppercase">
+                      Lặp lại hàng tuần
+                    </label>
+                    <select
+                      value={availForm.repeatWeeks}
+                      onChange={(e) => setAvailForm({ ...availForm, repeatWeeks: Number(e.target.value) })}
+                      className="mt-1 w-full rounded-control border border-border bg-bg p-2.5 text-sm text-ink outline-none focus:border-court-500"
+                    >
+                      {[1, 2, 4, 8, 12].map((n) => (
+                        <option key={n} value={n}>
+                          {n === 1 ? "Chỉ ngày đã chọn" : `${n} tuần liên tiếp (cùng thứ, cùng giờ)`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div className="flex justify-end gap-3 pt-2">
                     <button
                       type="button"
@@ -796,6 +1020,86 @@ export default function CoachPortalPage() {
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {/* Hồ sơ & Chứng chỉ: tab riêng khi đã duyệt, luôn hiển thị khi đang chờ / bị từ chối / tạm ngưng */}
+        {(activeTab === "profile" || profile.status !== "ACTIVE") && (
+          <div className="grid gap-6 lg:grid-cols-2">
+            <form onSubmit={handleSaveProfile} className="space-y-4 rounded-card border border-border bg-surface p-6">
+              <h3 className="font-bold text-ink">Hồ sơ giảng dạy</h3>
+              {profile.reviewReason && profile.status !== "ACTIVE" && (
+                <p className="rounded-control bg-rose-50 p-3 text-xs text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                  Phản hồi của Ban Quản trị: {profile.reviewReason}
+                </p>
+              )}
+              {profileFields}
+              <button
+                disabled={savingProfile}
+                className="w-full rounded-control bg-court-600 p-3 text-sm font-bold text-white shadow hover:bg-court-700 disabled:opacity-50"
+              >
+                {savingProfile
+                  ? "Đang lưu..."
+                  : profile.status === "REJECTED"
+                  ? "Cập nhật & gửi duyệt lại"
+                  : "Lưu hồ sơ"}
+              </button>
+            </form>
+
+            <div className="rounded-card border border-border bg-surface p-6">
+              <h3 className="font-bold text-ink">Bằng cấp & Chứng chỉ</h3>
+              {profile.certificates.length === 0 ? (
+                <p className="mt-2 text-xs text-muted">Chưa có chứng chỉ nào.</p>
+              ) : (
+                <ul className="mt-3 space-y-2">
+                  {profile.certificates.map((cert) => (
+                    <li
+                      key={cert.id}
+                      className="flex items-center justify-between gap-2 rounded-control border border-border bg-bg p-3 text-xs"
+                    >
+                      <span className="flex items-center gap-2 text-ink">
+                        <Award size={16} className="text-court-600" />
+                        {cert.title}
+                        {cert.verifiedAt ? (
+                          <CheckCircle2 size={14} className="text-emerald-600" aria-label="Đã xác minh" />
+                        ) : (
+                          <span className="text-[10px] text-amber-600">Chờ xác minh</span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCertificate(cert.id)}
+                        className="rounded-control p-1.5 text-muted hover:bg-rose-50 hover:text-rose-600"
+                        aria-label={`Xóa chứng chỉ ${cert.title}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <form onSubmit={handleAddCertificate} className="mt-4 space-y-2 border-t border-border pt-4">
+                <input
+                  required
+                  value={newCert.title}
+                  onChange={(e) => setNewCert({ ...newCert, title: e.target.value })}
+                  placeholder="Tên chứng chỉ"
+                  aria-label="Tên chứng chỉ"
+                  className={inputClass}
+                />
+                <input
+                  required
+                  value={newCert.fileKey}
+                  onChange={(e) => setNewCert({ ...newCert, fileKey: e.target.value })}
+                  placeholder="Đường dẫn ảnh/tệp chứng chỉ"
+                  aria-label="Đường dẫn ảnh hoặc tệp chứng chỉ"
+                  className={inputClass}
+                />
+                <button className="inline-flex items-center gap-1 rounded-control bg-court-600 px-4 py-2 text-xs font-bold text-white hover:bg-court-700">
+                  <Plus size={14} /> Thêm chứng chỉ
+                </button>
+              </form>
+            </div>
           </div>
         )}
 

@@ -244,7 +244,7 @@ export function Navbar({ className }: NavbarProps) {
                           onClick={() => setDropdownOpen(false)}
                           className="block rounded-control px-3 py-2 text-xs font-medium text-muted hover:text-ink"
                         >
-                          Cổng Huấn luyện viên
+                          {user.coachStatus === "ACTIVE" ? "Lịch dạy HLV" : "Cổng Huấn luyện viên"}
                         </Link>
                         <Link
                           href="/partner"

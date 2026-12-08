@@ -144,6 +144,7 @@ export async function performAdminAction(
       if (input.status === "ACTIVE" && coach.user.status !== "ACTIVE") {
         throw new PaymentError(409, "Tài khoản của huấn luyện viên đang bị khóa.");
       }
+      const previousStatus = coach.status;
       await tx.coachProfile.update({
         where: { id: coach.id },
         data: {
@@ -153,6 +154,20 @@ export async function performAdminAction(
           reviewedById: actorId,
         },
       });
+      if (previousStatus !== input.status) {
+        const approved = input.status === "ACTIVE";
+        await tx.notification.create({
+          data: {
+            userId: coach.user.id,
+            type: "SYSTEM",
+            title: approved ? "Hồ sơ Huấn luyện viên đã được duyệt" : "Hồ sơ Huấn luyện viên được cập nhật trạng thái",
+            body: approved
+              ? "Bạn đã có vai trò Huấn luyện viên. Vào Cổng Huấn luyện viên để mở ca dạy và xem lịch."
+              : `Trạng thái hồ sơ: ${input.status === "SUSPENDED" ? "Tạm ngưng" : "Bị từ chối"}. Lý do: ${input.reason}`,
+            data: { coachId: coach.id, status: input.status, href: "/coach" },
+          },
+        });
+      }
       details = {
         coachName: coach.user.name,
         before: coach.status,

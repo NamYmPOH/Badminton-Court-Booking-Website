@@ -5,6 +5,7 @@ import { requirePaymentUser } from "@/lib/payment-session";
 import { assertSameOrigin } from "@/lib/admin-policy";
 import { PaymentError, paymentErrorResponse } from "@/lib/sepay";
 import { getSession } from "@/lib/auth-session";
+import { sendDueCoachReminders } from "@/services/coach-reminder.service";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,12 @@ export async function GET(request: Request) {
     if (!actor || actor.status !== "ACTIVE") {
       throw new PaymentError(403, "Tài khoản của bạn đã bị khóa hoặc không tồn tại.");
     }
+
+    // Cron Vercel Hobby chỉ chạy 1 lần/ngày, nên quét nhắc giờ dạy HLV của chính người dùng
+    // mỗi khi navbar hỏi thông báo (60 giây/lần). Lỗi ở đây không được chặn việc đọc thông báo.
+    await sendDueCoachReminders(db, { userId }).catch((error) => {
+      console.error("[coach-reminder] quét nhắc giờ dạy thất bại", error);
+    });
 
     const url = new URL(request.url);
     const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10));

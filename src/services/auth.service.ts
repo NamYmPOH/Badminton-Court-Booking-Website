@@ -14,6 +14,7 @@ const sessionUserSelect = {
   loyaltyPoints: true,
   image: true,
   tokenVersion: true,
+  coachProfile: { select: { status: true } },
 } as const;
 export type AuthResult<T> =
   | { success: true; data: T; tokenVersion: number }
@@ -33,6 +34,7 @@ function toPublicUser(user: SessionUser): AuthUser {
     status: user.status,
     loyaltyPoints: user.loyaltyPoints,
     image: user.image,
+    coachStatus: user.coachProfile?.status ?? null,
   };
 }
 
@@ -80,6 +82,7 @@ export async function loginUser(
       where: {
         OR: [{ phone: identifier }, { email: identifier.toLowerCase() }],
       },
+      include: { coachProfile: { select: { status: true } } },
     });
     if (
       !user?.passwordHash ||
