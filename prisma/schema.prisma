@@ -813,6 +813,7 @@ model CoachBooking {
   refundAmount           Int                @default(0) // Phí HLV được hoàn theo chính sách
   forfeitedFee           Int                @default(0) // Phí hủy HLV giữ lại không hoàn
   cancelCalculation      Json?              // Snapshot phép tính hủy HLV
+  reminderSentAt         DateTime?          // Đã gửi nhắc trước giờ dạy 1 tiếng (chống gửi trùng)
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
@@ -821,6 +822,7 @@ model CoachBooking {
 
   @@index([coachId, startsAt, endsAt])
   @@index([status, expiresAt])
+  @@index([status, startsAt])
 }
 
 // ───────────── Đối tác & Ưu đãi (Partner & Offer) ─────────────

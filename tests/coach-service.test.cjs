@@ -105,8 +105,15 @@ test("performAdminAction with COACH_STATUS approves, suspends, and records audit
             return data;
           },
         },
+        notification: {
+          create: async ({ data }) => {
+            notifications.push(data);
+            return data;
+          },
+        },
       }),
   };
+  const notifications = [];
 
   // 1. Admin approves coach
   await performAdminAction(mockDb, "admin-1", {
@@ -119,6 +126,9 @@ test("performAdminAction with COACH_STATUS approves, suspends, and records audit
   assert.equal(auditRecord.action, "COACH_STATUS");
   assert.equal(auditRecord.entityId, "coach-1");
   assert.equal(auditRecord.actorName, "Tổng Quản Trị");
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].userId, "user-1");
+  assert.match(notifications[0].title, /đã được duyệt/);
 
   // 2. Admin suspends coach
   await performAdminAction(mockDb, "admin-1", {
