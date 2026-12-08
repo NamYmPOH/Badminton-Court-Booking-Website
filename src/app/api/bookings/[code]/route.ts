@@ -5,6 +5,8 @@ import { bookingDetails, publicBooking, choosePaymentMethod } from "@/services/r
 import { canPayBooking } from "@/lib/booking-payment";
 import { assertSameOrigin } from "@/lib/admin-policy";
 import { z } from "zod";
+import QRCode from "qrcode";
+import { bookingTicketValue } from "@/lib/group-payment";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +21,15 @@ export async function GET(request: Request, { params }: { params: { code: string
         if (!(error instanceof PaymentError) || error.status !== 503) throw error;
       }
     }
-    return Response.json({ success: true, booking: publicBooking(booking, config) }, { headers: { "Cache-Control": "no-store" } });
+    // Vé nhận sân cho đơn thường đã thanh toán; đơn nhóm dùng vé từng phần ở trang nhóm.
+    const ticket = !booking.group && booking.paymentStatus === "PAID" && ["CONFIRMED", "CHECKED_IN"].includes(booking.status)
+      ? bookingTicketValue({ id: booking.id, userId })
+      : null;
+    const ticketQr = ticket ? await QRCode.toDataURL(ticket, { width: 280, margin: 2 }) : null;
+    return Response.json(
+      { success: true, booking: { ...publicBooking(booking, config), ticket, ticketQr, ticketUsed: booking.status === "CHECKED_IN" } },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) { return paymentErrorResponse(error); }
 }
 

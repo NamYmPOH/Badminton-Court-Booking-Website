@@ -24,6 +24,7 @@ import {
   splitAmounts,
   ticketValue,
   validTicket,
+  inCheckInWindow,
   type GroupAction,
 } from "../lib/group-payment";
 import { operatorVenueScope } from "../lib/venue-operations";
@@ -711,9 +712,7 @@ export async function groupAction(
         g.closedAt ||
         g.booking.paymentStatus !== "PAID" ||
         !["CONFIRMED", "CHECKED_IN"].includes(g.booking.status) ||
-        !g.booking.items.some(
-          (i) => now >= slotTime(i) - 15 * 60000 && now < slotTime(i, i.endMin),
-        )
+        !inCheckInWindow(g.booking.items, now)
       )
         throw new PaymentError(
           409,

@@ -10,6 +10,7 @@ import {
   dispatchBookingOutboxBestEffort,
   enqueueBookingConfirmationOutbox,
 } from "./booking-email.service";
+import { notifyBookingEvent } from "./booking-notification.service";
 export { serializable } from "../lib/transaction";
 
 export async function receiveSepayPayment(db: PrismaClient, event: SepayEvent, config: SepayConfig) {
@@ -75,6 +76,7 @@ export async function receiveSepayPayment(db: PrismaClient, event: SepayEvent, c
             paidAt: now, rawPayload: event as Prisma.InputJsonObject,
           } });
           outboxId = await enqueueBookingConfirmationOutbox(tx, booking.id);
+          await notifyBookingEvent(tx, booking.id, "PAID", `Đã nhận ${event.transferAmount.toLocaleString("vi-VN")}đ qua chuyển khoản`);
           result = "PAID";
         }
       }

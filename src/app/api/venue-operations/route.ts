@@ -7,6 +7,7 @@ import { assertSameOrigin } from "@/lib/admin-policy";
 import { isLateReceiptTxnRef } from "@/services/refund.service";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
 import { performAdminAction } from "@/services/admin.service";
+import { bookingIdFromTicket, inCheckInWindow, validBookingTicket } from "@/lib/group-payment";
 import {
   processOverdueAndCompletions,
   getVenueCourtsLiveStatus,
@@ -44,6 +45,11 @@ const venueOpActionSchema = z.discriminatedUnion("action", [
     id: z.string().min(1),
     reason: z.string().trim().min(5, "Ghi lý do ít nhất 5 ký tự.").max(500),
     cancelOrigin: z.enum(["CUSTOMER_REQUEST", "VENUE_FAULT", "FORCE_MAJEURE"]).optional(),
+  }),
+  z.object({
+    action: z.literal("CHECK_IN_TICKET"),
+    ticket: z.string().trim().min(10).max(300),
+    reason: z.string().trim().min(5).max(500),
   }),
   z.object({
     action: z.literal("START_SHIFT"),
@@ -652,7 +658,23 @@ export async function POST(request: Request) {
       );
     }
 
-    // 8. Các thao tác khác: CONFIRM, CHECK_IN, CANCEL
+    // 8. Nhận sân bằng vé QR đơn thường; quyền cơ sở/ca trực/trạng thái kiểm tra trong performAdminAction
+    if (data.action === "CHECK_IN_TICKET") {
+      const bookingId = bookingIdFromTicket(data.ticket);
+      const booking = bookingId
+        ? await db.booking.findUnique({
+            where: { id: bookingId },
+            select: { id: true, code: true, userId: true, items: { where: { status: "CONFIRMED" }, select: { date: true, startMin: true, endMin: true } } },
+          })
+        : null;
+      if (!booking || !validBookingTicket(data.ticket, booking) || !inCheckInWindow(booking.items)) {
+        throw new PaymentError(409, "Vé không hợp lệ, đã sử dụng hoặc ngoài khung giờ nhận sân.");
+      }
+      const result = await performAdminAction(db, actor.id, { action: "CHECK_IN", id: booking.id, reason: data.reason });
+      return NextResponse.json({ ...result, bookingCode: booking.code });
+    }
+
+    // 9. Các thao tác khác: CONFIRM, CHECK_IN, CANCEL
     return NextResponse.json(
       await performAdminAction(
         db,

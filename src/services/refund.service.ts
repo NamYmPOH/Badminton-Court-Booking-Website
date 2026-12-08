@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { PaymentError } from "../lib/sepay";
 
+import { notifyBookingEvent } from "./booking-notification.service";
 type Tx = Prisma.TransactionClient;
 
 export const LATE_SEPAY_TXN_PREFIX = "LATE-SEPAY-";
@@ -253,6 +254,7 @@ export async function approveCancellationInTransaction(
       ...(ledger.pending > 0 ? { refundCompletedById: null } : {}),
     },
   });
+  await notifyBookingEvent(tx, booking.id, "CANCELLED", `Lý do: ${reason}${amount > 0 ? ` · Hoàn ${amount.toLocaleString("vi-VN")}đ` : ""}`);
   return ledger;
 }
 
@@ -336,5 +338,6 @@ export async function completeRefund(
       refundCompletedById: pending === 0 ? actorId : null,
     },
   });
+  await notifyBookingEvent(tx, bookingId, "REFUNDED", `Đã chi hoàn ${amount.toLocaleString("vi-VN")}đ · Chứng từ ${cleanReference}`);
   return { duplicate: false, remaining: refund.amount - completedAmount };
 }
