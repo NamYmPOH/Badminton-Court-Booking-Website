@@ -212,6 +212,7 @@ export default function VenueOperationsPage() {
     endMin?: number;
   }>({});
   const [showCourtsModal, setShowCourtsModal] = useState(false);
+  const [venueQuery, setVenueQuery] = useState("");
   const [refundModal, setRefundModal] = useState<{
     booking: Order;
     mode: "APPROVE" | "RECORD";
@@ -248,6 +249,21 @@ export default function VenueOperationsPage() {
   const canManageSelectedVenue = Boolean(
     user && (user.role === "ADMIN" || (user.role === "OWNER" && activeVenue && activeVenue.ownerId === user.id))
   );
+  // Mở thẳng modal Sân & Bảng giá khi đi từ trang "Quản lý sân của tôi" (?panel=courts)
+  useEffect(() => {
+    if (!canManageSelectedVenue) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("panel") !== "courts") return;
+    setShowCourtsModal(true);
+    url.searchParams.delete("panel");
+    window.history.replaceState({}, "", url.toString());
+  }, [canManageSelectedVenue]);
+  const filteredVenues = useMemo(() => {
+    const fold = (text: string) => text.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/gi, "d").toLowerCase();
+    const q = fold(venueQuery.trim());
+    // Luôn giữ cơ sở đang chọn để giá trị của <select> hợp lệ
+    return q ? venues.filter((v) => v.id === selectedVenueId || fold(v.name).includes(q)) : venues;
+  }, [venues, venueQuery, selectedVenueId]);
   const isVenueStaffOnly = Boolean(
     user && user.role !== "ADMIN" && (user.role === "STAFF" || (activeVenue && activeVenue.ownerId !== user.id))
   );
@@ -819,16 +835,25 @@ export default function VenueOperationsPage() {
         </div>
 
         {venues.length > 1 && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-semibold text-muted">Cụm sân:</span>
+            <input
+              type="search"
+              value={venueQuery}
+              onChange={(e) => setVenueQuery(e.target.value)}
+              placeholder="Tìm tên cụm sân..."
+              aria-label="Tìm cụm sân theo tên"
+              className="w-40 rounded-control border border-border bg-surface px-3 py-1.5 text-sm text-ink focus:border-court-500 focus:outline-none"
+            />
             <select
+              aria-label="Chọn cụm sân"
               value={selectedVenueId}
               onChange={(e) => handleVenueChange(e.target.value)}
               className="rounded-control border border-border bg-surface px-3 py-1.5 text-sm font-medium text-ink focus:border-court-500 focus:outline-none"
             >
-              {venues.map((v) => (
+              {filteredVenues.map((v) => (
                 <option key={v.id} value={v.id}>
-                  {v.name}
+                  {`${v.ownerId === user?.id ? "★ " : ""}${v.name}`}
                 </option>
               ))}
             </select>

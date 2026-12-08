@@ -11,6 +11,7 @@ import { useFavorites } from "@/context/FavoritesContext";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { NavbarSearch } from "./NavbarSearch";
+import { useMyVenues } from "@/hooks/useMyVenues";
 
 interface NavbarProps {
   className?: string;
@@ -20,6 +21,7 @@ export function Navbar({ className }: NavbarProps) {
   const router = useRouter();
   const { user, isLoading, logout } = useAuth();
   const { favoriteIds } = useFavorites();
+  const myVenues = useMyVenues();
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -202,6 +204,15 @@ export function Navbar({ className }: NavbarProps) {
                         className="flex items-center gap-2 rounded-control px-3 py-2 text-xs font-semibold text-court-600 hover:bg-court-50 dark:hover:bg-court-950/40"
                       >
                         Quản lý & Bàn giao sân
+                      </Link>
+                    )}
+                    {Boolean(myVenues?.length) && (
+                      <Link
+                        href="/my-venues"
+                        onClick={() => setDropdownOpen(false)}
+                        className="flex items-center gap-2 rounded-control px-3 py-2 text-xs font-semibold text-court-600 hover:bg-court-50 dark:hover:bg-court-950/40"
+                      >
+                        Quản lý sân của tôi
                       </Link>
                     )}
                     <Link

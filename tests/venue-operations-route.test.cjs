@@ -17,13 +17,14 @@ function setup(role, venues) {
   const mocks = {
     "@/lib/db": { db },
     "@/lib/payment-session": { requirePaymentUser: async () => "actor" },
-    "@/lib/venue-operations": { operatorVenueScope: () => scope },
+    "@/lib/venue-operations": { operatorVenueScope: () => scope, sortOwnedVenuesFirst: (v) => v },
     "@/lib/admin-policy": {},
     "@/lib/sepay": {
       PaymentError,
       paymentErrorResponse: (e) => Response.json({ message: e.message }, { status: e.status || 500 }),
     },
     "@/services/admin.service": {},
+    "@/services/refund.service": { isLateReceiptTxnRef: () => false },
     "@/services/venue-session.service": {
       processOverdueAndCompletions: async () => {},
       getVenueCourtsLiveStatus: async (_db, id) => { calls.live.push(id); return []; },

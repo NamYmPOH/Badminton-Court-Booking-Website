@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requirePaymentUser } from "@/lib/payment-session";
-import { operatorVenueScope } from "@/lib/venue-operations";
+import { operatorVenueScope, sortOwnedVenuesFirst } from "@/lib/venue-operations";
 import { assertSameOrigin } from "@/lib/admin-policy";
 import { isLateReceiptTxnRef } from "@/services/refund.service";
 import { PaymentError, paymentErrorResponse, readPaymentBody } from "@/lib/sepay";
@@ -257,8 +257,9 @@ export async function GET(request: Request) {
     const scope = operatorVenueScope(actor);
 
     // Lấy danh sách cơ sở sân được phân quyền (hỗ trợ cả slug và id)
-    const venues = await db.venue.findMany({
+    const venues = sortOwnedVenuesFirst(await db.venue.findMany({
       where: scope,
+      orderBy: { name: "asc" },
       select: {
         id: true,
         name: true,
@@ -271,7 +272,7 @@ export async function GET(request: Request) {
         openMin: true,
         closeMin: true,
       },
-    });
+    }), actor.id);
 
     const selectedVenue = requestedVenueId
       ? venues.find((venue) => venue.id === requestedVenueId || venue.slug === requestedVenueId)
