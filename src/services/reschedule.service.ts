@@ -4,6 +4,7 @@ import { serializable } from "../lib/transaction";
 import { checkRescheduleEligibility } from "../lib/cancellation-policy";
 import { priceBooking, type BookingRequest } from "../lib/booking-request";
 import { reserveRefund, refundLedger } from "./refund.service";
+import { notifyBookingEvent } from "./booking-notification.service";
 
 export interface RescheduleInput {
   bookingCode: string;
@@ -242,6 +243,7 @@ export async function rescheduleBooking(
       },
     });
 
+    await notifyBookingEvent(tx, booking.id, "RESCHEDULED", input.reason);
     return {
       success: true,
       bookingCode: booking.code,

@@ -1,3 +1,4 @@
+import { notifyBookingEvent } from "./booking-notification.service";
 import {
   approveCancellationInTransaction,
   LATE_SEPAY_TXN_PREFIX,
@@ -626,6 +627,7 @@ export async function performAdminAction(
         });
         update.paymentStatus = "PAID";
         update.paymentMethod = "CASH";
+        await notifyBookingEvent(tx, booking.id, "PAID", "Đã thanh toán tiền mặt");
         update.hasCashPayment = true;
         update.manualHandoverRequired = true;
         await recordVoucherConsumption(

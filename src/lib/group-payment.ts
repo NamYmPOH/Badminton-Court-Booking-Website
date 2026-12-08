@@ -137,19 +137,44 @@ export function slotTime(
   );
 }
 
+/** Vé nhận sân chỉ dùng từ 15 phút trước giờ chơi tới khi ô giờ kết thúc. */
+export function inCheckInWindow(items: { date: Date; startMin: number; endMin: number }[], now = Date.now()) {
+  return items.some((i) => now >= slotTime(i) - 15 * 60000 && now < slotTime(i, i.endMin));
+}
+function signTicket(prefix: string, scope: string, id: string, nonce: string, secret: string) {
+  if (secret.length < 32)
+    throw new PaymentError(503, "Chưa cấu hình vé nhận sân.");
+  return `${prefix}.${id}.${createHmac("sha256", secret).update(`${scope}:${id}:${nonce}`).digest("hex")}`;
+}
+function sameTicket(ticket: string, expected: string) {
+  const a = Buffer.from(expected);
+  const b = Buffer.from(ticket);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
 export function ticketValue(
   share: { id: string; ticketNonce: string },
   secret = process.env.AUTH_SECRET || "",
 ) {
-  if (secret.length < 32)
-    throw new PaymentError(503, "Chưa cấu hình vé nhận sân.");
-  return `GT.${share.id}.${createHmac("sha256", secret).update(`group-ticket:${share.id}:${share.ticketNonce}`).digest("hex")}`;
+  return signTicket("GT", "group-ticket", share.id, share.ticketNonce, secret);
 }
 export function validTicket(
   ticket: string,
   share: { id: string; ticketNonce: string },
 ) {
-  const expected = Buffer.from(ticketValue(share));
-  const actual = Buffer.from(ticket);
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
+  return sameTicket(ticket, ticketValue(share));
 }
+/** Vé đơn thường: ký theo mã đơn + tài khoản đặt, cùng khóa AUTH_SECRET với vé nhóm. */
+export function bookingTicketValue(
+  booking: { id: string; userId: string },
+  secret = process.env.AUTH_SECRET || "",
+) {
+  return signTicket("BT", "booking-ticket", booking.id, booking.userId, secret);
+}
+export function validBookingTicket(
+  ticket: string,
+  booking: { id: string; userId: string | null },
+  secret = process.env.AUTH_SECRET || "",
+) {
+  return !!booking.userId && sameTicket(ticket, bookingTicketValue({ id: booking.id, userId: booking.userId }, secret));
+}
+export const bookingIdFromTicket = (ticket: string) => /^BT\.([^.]{1,100})\.[a-f0-9]{64}$/.exec(ticket)?.[1] ?? null;

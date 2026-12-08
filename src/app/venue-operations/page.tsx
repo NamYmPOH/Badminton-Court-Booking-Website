@@ -201,6 +201,7 @@ export default function VenueOperationsPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [ticketInput, setTicketInput] = useState("");
 
   // Modals
   const [showCounterModal, setShowCounterModal] = useState(false);
@@ -481,6 +482,33 @@ export default function VenueOperationsPage() {
       const msg = err instanceof Error ? err.message : "Lỗi xác nhận tiền mặt.";
       setModalError(msg);
       setError(msg);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  // Nhận sân bằng vé QR của đơn thường (mã BT...)
+  async function submitTicket(e: React.FormEvent) {
+    e.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await fetch("/api/venue-operations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "CHECK_IN_TICKET", ticket: ticketInput.trim(), reason: "Kiểm tra vé nhận sân tại quầy" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || "Vé không hợp lệ.");
+      setNotice(`Vé hợp lệ – đã nhận sân cho đơn ${data.bookingCode || ""}.`);
+      setTicketInput("");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Không kiểm tra được vé.");
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -1177,6 +1205,23 @@ export default function VenueOperationsPage() {
               </button>
             </div>
           </div>
+
+          <form onSubmit={submitTicket} className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label="Mã vé nhận sân"
+              placeholder="Quét hoặc nhập mã vé BT... để nhận sân"
+              value={ticketInput}
+              onChange={(e) => setTicketInput(e.target.value)}
+              required
+              className="min-w-0 flex-1 rounded-control border border-border bg-surface p-2 font-mono text-xs text-ink focus:border-court-500 focus:outline-none"
+            />
+            <button
+              disabled={busy}
+              className="rounded-control bg-court-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+            >
+              Kiểm tra vé & nhận sân
+            </button>
+          </form>
 
           {loading ? (
             <p className="text-sm text-muted">Đang tải danh sách đơn...</p>

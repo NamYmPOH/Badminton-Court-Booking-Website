@@ -31,6 +31,9 @@ type PaymentBooking = Booking & {
   qrPayload?: string | null;
   paymentReference?: string;
   bank: { name: string; accountNo: string; accountName: string } | null;
+  ticket?: string | null;
+  ticketQr?: string | null;
+  ticketUsed?: boolean;
 };
 
 function PaymentResultContent() {
@@ -356,6 +359,14 @@ function PaymentResultContent() {
 
               <div className="rounded-control border border-border bg-bg p-4 space-y-2 text-xs text-muted">
                 <p className="flex justify-between">
+                  <span>Mã đơn:</span>
+                  <strong className="font-mono text-ink">{booking.code}</strong>
+                </p>
+                <p className="flex justify-between">
+                  <span>Người đặt:</span>
+                  <strong className="text-ink">{booking.contactName} · {booking.contactPhone}</strong>
+                </p>
+                <p className="flex justify-between">
                   <span>Trạng thái lịch:</span>
                   <strong className="text-emerald-600 font-semibold">Đã xác nhận chính thức</strong>
                 </p>
@@ -368,6 +379,20 @@ function PaymentResultContent() {
                   <strong className="text-ink font-semibold">{formatVND(booking.total)}</strong>
                 </p>
               </div>
+
+              {booking.ticketQr && (
+                <div className="space-y-2 rounded-control border border-border bg-bg p-4 text-center">
+                  <h3 className="text-sm font-bold text-ink">Vé QR nhận sân</h3>
+                  <p className="text-xs text-muted">
+                    Xuất trình cho nhân viên trong khung giờ đã đặt (từ 15 phút trước giờ chơi). Vé dùng một lần, khác với QR chuyển khoản.
+                  </p>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- data URL sinh tại server */}
+                  <img src={booking.ticketQr} width={220} height={220} alt="Vé QR nhận sân" className="mx-auto bg-white" />
+                  <p className="text-[11px] text-muted">Mã vé để nhân viên nhập khi không quét được:</p>
+                  <p className="break-all font-mono text-[11px] text-ink select-all">{booking.ticket}</p>
+                  {booking.ticketUsed && <p className="text-xs font-semibold text-emerald-600">Vé đã được sử dụng – đã nhận sân.</p>}
+                </div>
+              )}
 
               <div className="pt-2 flex flex-col gap-2 sm:flex-row">
                 <Link

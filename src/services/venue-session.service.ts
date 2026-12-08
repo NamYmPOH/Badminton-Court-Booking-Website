@@ -13,6 +13,7 @@ import {
   WALKIN_REFUND_CUTOFF_HOURS,
   type CancellationPolicyResult,
 } from "../lib/cancellation-policy";
+import { notifyBookingEvent } from "./booking-notification.service";
 import { approveCancellationInTransaction, releaseCancelledResources, completeRefund, refundLedger } from "./refund.service";
 import { recordVoucherConsumption } from "./settlement.service";
 import {
@@ -592,6 +593,7 @@ export async function confirmCashPayment(
       booking.status === "CONFIRMED"
         ? await enqueueBookingConfirmationOutbox(tx, booking.id)
         : null;
+    await notifyBookingEvent(tx, booking.id, "PAID", "Đã thanh toán tiền mặt tại sân");
 
     await tx.adminAudit.create({
       data: {
@@ -2132,20 +2134,7 @@ export async function autoApproveOverdueCancellations(
           },
         },
       });
-
-      if (booking.userId) {
-        await tx.notification.create({
-          data: {
-            userId: booking.userId,
-            type: "BOOKING_CANCELLED",
-            title: `Yêu cầu hủy đơn ${booking.code} đã được duyệt tự động`,
-            body:
-              expected > 0
-                ? `Yêu cầu hủy đã qua 24 giờ chờ xử lý và được hệ thống tự duyệt mức hoàn ${expected.toLocaleString("vi-VN")}đ (chuyển sang chờ chi hoàn).`
-                : `Yêu cầu hủy đã qua 24 giờ chờ xử lý và được hệ thống tự duyệt hoàn tất (số tiền hoàn: 0đ).`,
-          },
-        });
-      }
+      // Thông báo hủy cho khách đã được gửi trong approveCancellationInTransaction.
 
       return "APPROVED" as const;
     });
