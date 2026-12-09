@@ -9,7 +9,7 @@ export interface SendVerificationResult {
   success: boolean;
   message: string;
   cooldownSeconds?: number;
-  status?: 429 | 502 | 503;
+  status?: 409 | 429 | 502 | 503;
 }
 
 export interface ConfirmVerificationResult {
@@ -72,7 +72,12 @@ export async function sendEmailVerification(
   });
 
   if (existingUser) {
-    throw new Error("Địa chỉ email này đã được sử dụng bởi một tài khoản khác.");
+    // Trả kết quả thay vì throw để giao diện hiện đúng lý do (throw Error thường bị đổi thành lỗi chung).
+    return {
+      success: false,
+      status: 409,
+      message: "Địa chỉ email này đã được dùng cho một tài khoản SmashBook khác. Hãy dùng email khác hoặc đăng nhập tài khoản đó.",
+    };
   }
 
   // 2. Kiểm tra giới hạn gửi lại (cooldown)
