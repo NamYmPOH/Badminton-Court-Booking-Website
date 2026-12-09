@@ -100,6 +100,12 @@ export function getEmailAppOrigin(options?: {
     return normalizeConfiguredOrigin(explicitUrl, requireHttps, isProduction);
   }
 
+  // Tên miền riêng khai báo cho production thắng tên miền Vercel tự chọn.
+  const publicAppUrl = env.NEXT_PUBLIC_APP_URL?.trim();
+  if (env.VERCEL_ENV === "production" && publicAppUrl) {
+    return normalizeConfiguredOrigin(publicAppUrl, requireHttps, isProduction);
+  }
+
   if (env.VERCEL_ENV === "production" && env.VERCEL_PROJECT_PRODUCTION_URL?.trim()) {
     const prodHost = env.VERCEL_PROJECT_PRODUCTION_URL.trim().replace(/^https?:\/\//i, "");
     return normalizeConfiguredOrigin(`https://${prodHost}`, requireHttps, isProduction);
@@ -110,7 +116,6 @@ export function getEmailAppOrigin(options?: {
     return normalizeConfiguredOrigin(`https://${previewHost}`, requireHttps, isProduction);
   }
 
-  const publicAppUrl = env.NEXT_PUBLIC_APP_URL?.trim();
   if (publicAppUrl) {
     return normalizeConfiguredOrigin(publicAppUrl, requireHttps, isProduction);
   }
