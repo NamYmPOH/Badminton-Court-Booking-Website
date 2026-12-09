@@ -105,12 +105,14 @@ test('two independent app instances share Redis counters and do not depend on pu
 });
 
 for (const fail of ['connect', 'eval', 'invalid', 'hangConnect', 'hangEval']) {
-  test(`Redis ${fail}: fail-open for writes, fail-closed 503 for login and no credential logs`, async () => {
-    const limiter = setup();
+  test(`Redis ${fail}: falls back to per-instance memory limits (login not blocked) and no credential logs`, async () => {
+    const limiter = setup({ env: { RATE_LIMIT_LOGIN_IP_MAX: '2' } });
     limiter.server.fail = fail;
     await limiter.rateLimitIp(request(), 'REGISTER_IP');
     await limiter.rateLimitIdentifier('BOOKING_USER', 'user');
-    await assert.rejects(limiter.rateLimitIp(request(), 'LOGIN_IP'), e => e.status === 503 && e.retryAfter === 5);
+    await limiter.rateLimitIp(request(), 'LOGIN_IP');
+    await limiter.rateLimitIp(request(), 'LOGIN_IP');
+    await assert.rejects(limiter.rateLimitIp(request(), 'LOGIN_IP'), limited);
     assert.equal(limiter.logs.length, 1);
     assert.ok(!limiter.logs.join('').includes('VERY_SECRET'));
     assert.ok(!limiter.logs.join('').includes('private.internal'));
@@ -119,16 +121,18 @@ for (const fail of ['connect', 'eval', 'invalid', 'hangConnect', 'hangEval']) {
   });
 }
 
-test('requests during Redis cooldown do not extend it; login recovers under steady traffic', async () => {
+test('requests during Redis cooldown use memory without reconnecting; Redis resumes after cooldown', async () => {
   const limiter = setup();
   limiter.server.fail = 'connect';
-  await assert.rejects(limiter.rateLimitIp(request(), 'LOGIN_IP'), e => e.status === 503);
+  await limiter.rateLimitIp(request(), 'LOGIN_IP');
   limiter.server.fail = null;
   limiter.clock.now += 4_000;
-  await assert.rejects(limiter.rateLimitIp(request(), 'LOGIN_IP'), e => e.status === 503);
+  await limiter.rateLimitIp(request(), 'LOGIN_IP');
+  assert.equal(limiter.server.clients.length, 1);
   limiter.clock.now += 1_001;
   await limiter.rateLimitIp(request(), 'LOGIN_IP');
   assert.equal(limiter.server.clients.length, 2);
+  assert.ok(limiter.server.calls.some(call => call[0] === 'eval'));
 });
 
 test('memory fallback bounds cardinality without discarding active counters and prunes expired counters', async () => {

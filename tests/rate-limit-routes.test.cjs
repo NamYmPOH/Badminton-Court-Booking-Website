@@ -130,15 +130,15 @@ test('verify email: confirmation/cancellation do not consume resend limits', asy
   assert.equal((await route.post(body)).status, 200);
 });
 
-test('login: unavailable Redis returns auth 503 without password work or session cookie', async () => {
+test('login: unavailable Redis still logs in and keeps a per-instance limit', async () => {
   const [, file, body] = cases.find(item => item[0] === 'login');
   const route = setup(file, { env: { REDIS_URL: 'redis://unit.invalid' } });
-  const response = await route.post(body);
-  assert.equal(response.status, 503);
-  assert.equal(response.headers.get('retry-after'), '5');
-  assert.equal((await response.json()).error.code, 'SERVICE_UNAVAILABLE');
-  assert.equal(route.calls.service, 0);
-  assert.equal(route.calls.cookies, 0);
+  const first = await route.post(body);
+  assert.equal(first.status, 200);
+  assert.equal(route.calls.service, 1);
+  const second = await route.post(body);
+  assert.equal(second.status, 429);
+  assert.equal(route.calls.service, 1);
 });
 
 test('register: unavailable Redis fails open and allows existing registration flow', async () => {

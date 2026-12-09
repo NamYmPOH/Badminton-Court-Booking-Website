@@ -38,8 +38,9 @@ const state = globalLimits.__smashbookRateLimitV1 ??= {
   memory: new Map(), redis: null, connecting: null, redisUrl: undefined, unavailableUntil: 0,
 };
 const MAX_MEMORY_KEYS = 10_000;
-const CONNECT_TIMEOUT_MS = 300;
-const COMMAND_TIMEOUT_MS = 250;
+// Bắt tay TLS mới tới Redis (Upstash) lúc cold start thường vượt 300ms; giữ ngang public-cache.
+const CONNECT_TIMEOUT_MS = 1_000;
+const COMMAND_TIMEOUT_MS = 500;
 const FAILURE_COOLDOWN_MS = 5_000;
 const INCREMENT = `
 local count = redis.call('INCR', KEYS[1])
@@ -135,7 +136,7 @@ async function redisConnection(url: string): Promise<Redis> {
 
 function redisFailure(): void {
   if (Date.now() >= state.unavailableUntil) {
-    console.warn("[RATE_LIMIT_REDIS_UNAVAILABLE] Login tạm chặn; các thao tác khác tiếp tục.");
+    console.warn("[RATE_LIMIT_REDIS_UNAVAILABLE] Tạm dùng bộ đếm trong bộ nhớ của instance.");
     state.unavailableUntil = Date.now() + FAILURE_COOLDOWN_MS;
   }
   state.redis?.disconnect();
@@ -166,14 +167,11 @@ async function consume(policy: Policy, identity: string): Promise<void> {
   const windowMs = 1000 * positiveInteger(`RATE_LIMIT_${policy}_WINDOW_SECONDS`, defaults.windowSeconds, 86_400);
   const prefix = process.env.RATE_LIMIT_PREFIX || `smashbook:${process.env.NODE_ENV || "development"}:rate-limit:v1`;
   const key = `${prefix}:${policy}:${hash(identity)}`;
-  let count: number;
-  let remainingMs: number;
+  let count = 0;
+  let remainingMs = 0;
   const url = process.env.REDIS_URL;
-  if (!url) {
-    const counter = memoryIncrement(key, windowMs);
-    count = counter.count;
-    remainingMs = counter.expiresAt - Date.now();
-  } else {
+  let useMemory = !url;
+  if (url) {
     try {
       const redis = await redisConnection(url);
       const result = await bounded(redis.eval(INCREMENT, 1, key, windowMs), COMMAND_TIMEOUT_MS);
@@ -185,10 +183,14 @@ async function consume(policy: Policy, identity: string): Promise<void> {
       }
     } catch {
       redisFailure();
-      // Có cấu hình Redis nhưng Redis lỗi: fail-open, riêng login fail-closed.
-      if (policy.startsWith("LOGIN_")) throw new RateLimitError(503, FAILURE_COOLDOWN_MS / 1000);
-      return;
+      // Redis lỗi: vẫn giới hạn bằng bộ đếm của instance thay vì chặn hẳn đăng nhập.
+      useMemory = true;
     }
+  }
+  if (useMemory) {
+    const counter = memoryIncrement(key, windowMs);
+    count = counter.count;
+    remainingMs = counter.expiresAt - Date.now();
   }
   if (count > max) throw new RateLimitError(429, Math.max(1, Math.ceil(remainingMs / 1000)));
 }
